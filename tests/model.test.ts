@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allocateGoal, calculateSnapshot, cashHistory, categoryForEntry, expenseBreakdown, goalProgress, scaledProgress, validateBackup, type Entry, type Goal } from '../src/model'
+import { allocateGoal, calculateSnapshot, cashHistory, categoryForEntry, expenseBreakdown, goalProgress, scaledProgress, settleEntry, validateBackup, type Entry, type Goal } from '../src/model'
 const entries: Entry[] = [
  { id: '1', kind: 'income', title: 'Salary received', category: 'Salary', amount: 5000000, date: '2026-01-01', status: 'received' },
  { id: '2', kind: 'income', title: 'Expected salary', category: 'Salary', amount: 5000000, date: '2026-02-01', status: 'pending' },
@@ -8,6 +8,17 @@ const entries: Entry[] = [
 ]
 describe('financial calculations', () => {
  it('counts only settled entries in cash and net worth', () => expect(calculateSnapshot(entries, 1000000, 2500000)).toEqual({ receivedIncome: 5000000, paidExpenses: 1500000, availableCash: 4500000, investmentValue: 2500000, netWorth: 7000000 }))
+ it('settles pending income and unpaid expenses once and updates net worth', () => {
+  const pending = entries[1], unpaid = entries[3]
+  const before = calculateSnapshot([pending, unpaid], 1000000, 2500000)
+  expect(before.netWorth).toBe(3500000)
+  const received = settleEntry(pending, '2026-02-05')
+  const paid = settleEntry(unpaid, '2026-02-06')
+  expect(received).toMatchObject({ status: 'received', date: '2026-02-05' })
+  expect(paid).toMatchObject({ status: 'paid', date: '2026-02-06' })
+  expect(calculateSnapshot([received, paid], 1000000, 2500000).netWorth).toBe(8300000)
+  expect(() => settleEntry(received, '2026-02-07')).toThrow('Only pending income or unpaid expenses')
+ })
  it('builds chronological cash history from settled activity only', () => expect(cashHistory(entries, 1000000)).toEqual([{ label: 'Opening', amount: 1000000 }, { label: '1 Jan', amount: 6000000 }, { label: '2 Jan', amount: 4500000 }]))
  it('groups paid expenses in the selected month and omits pending items', () => expect(expenseBreakdown(entries, '2026-01')).toEqual([{ category: 'Home', amount: 1500000 }]))
  it('lets Other resolve to an optional label', () => { expect(categoryForEntry('Other', '  Travel  ')).toBe('Travel'); expect(categoryForEntry('Other', '')).toBe(''); expect(categoryForEntry('Food', 'ignored')).toBe('Food') })

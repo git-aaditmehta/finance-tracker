@@ -20,6 +20,11 @@ export function calculateSnapshot(entries: Entry[], openingCash: number, investm
   const availableCash = openingCash + receivedIncome - paidExpenses
   return { receivedIncome, paidExpenses, availableCash, investmentValue, netWorth: availableCash + investmentValue }
 }
+export function settleEntry(entry: Entry, settledOn: string): Entry {
+  if (entry.kind === 'income' && entry.status === 'pending') return { ...entry, status: 'received', date: settledOn }
+  if (entry.kind === 'expense' && entry.status === 'unpaid') return { ...entry, status: 'paid', date: settledOn }
+  throw new Error('Only pending income or unpaid expenses can be settled.')
+}
 export function expenseBreakdown(entries: Entry[], month: string) {
   const totals = new Map<string, number>()
   for (const entry of entries) {
