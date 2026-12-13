@@ -71,12 +71,13 @@ export function EntryRow({ entry, groups, onOpen, onSettle, showDate = true, sho
   </div>
 }
 
-export function GroupRow({ group, total, count, openCount, onOpen }: { group: ExpenseGroup; total: number; count: number; openCount: number; onOpen: () => void }) {
+export function GroupRow({ group, total, count, openCount, onOpen, partOf }: { group: ExpenseGroup; total: number; count: number; openCount: number; onOpen: () => void; partOf?: { count: number; total: number } }) {
+  const fmt = useFmt()
   const range = group.startDate ? `${shortDate(group.startDate)}${group.endDate ? ` – ${shortDate(group.endDate)}` : ''}` : ''
   return <div className="row">
     <button className="row-main" onClick={onOpen} aria-label={`Open group ${group.title}`}>
       <span className="row-icon group"><FolderOpen size={17} /></span>
-      <span className="row-text"><b>{group.title}</b><small>{count} item{count === 1 ? '' : 's'}{range && ` · ${range}`}{openCount > 0 && ` · ${openCount} unpaid`}{!group.closed && <span className="tag live">Ongoing</span>}</small></span>
+      <span className="row-text"><b>{group.title}</b><small>{partOf ? `${count} of ${partOf.count} items this month · ${fmt(partOf.total)} in all` : `${count} item${count === 1 ? '' : 's'}`}{!partOf && range && ` · ${range}`}{openCount > 0 && ` · ${openCount} unpaid`}{!group.closed && <span className="tag live">Ongoing</span>}</small></span>
       <Money value={total} kind="expense" />
       <ChevronRight size={16} className="row-chevron" />
     </button>

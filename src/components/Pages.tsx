@@ -19,14 +19,15 @@ export function ActivityPage({ entries, groups, groupMap, onOpenEntry, onSettle,
     else {
       const pool = entries.filter(e => view === 'all' || view === 'groups' || e.kind === view)
       const shownGroups = view === 'income' ? [] : groups.filter(g => !query || g.title.toLowerCase().includes(query) || pool.some(e => e.groupId === g.id && hit(e)))
-      items = buildActivity(pool.filter(e => e.groupId ? shownGroups.some(g => g.id === e.groupId) : hit(e)), shownGroups)
+      items = buildActivity(pool.filter(e => e.groupId ? shownGroups.some(g => g.id === e.groupId) : hit(e)), shownGroups, true)
       if (view === 'groups') items = items.filter(i => i.type === 'group')
     }
     const byMonth = new Map<string, ActivityItem[]>()
     for (const item of items) byMonth.set(monthOf(item.date), [...(byMonth.get(monthOf(item.date)) ?? []), item])
     return [...byMonth].map(([month, list]) => {
       let inn = 0, out = 0
-      for (const i of list) { if (i.type === 'group') out += i.settledTotal; else if (isSettled(i.entry)) { if (i.entry.kind === 'income') inn += i.entry.amount; else out += i.entry.amount } }
+      // Paid and received only, like your cash; the Unpaid view adds up what is still open.
+      for (const i of list) { if (i.type === 'group') out += view === 'open' ? i.total : i.settledTotal; else if (view === 'open' || isSettled(i.entry)) { if (i.entry.kind === 'income') inn += i.entry.amount; else out += i.entry.amount } }
       return { month, list, inn, out }
     })
   }, [entries, groups, groupMap, view, q])
@@ -42,7 +43,7 @@ export function ActivityPage({ entries, groups, groupMap, onOpenEntry, onSettle,
       <div className="month-head"><h2>{monthLabel(sec.month, 'long')}</h2><span><b className="in">+{fmt(sec.inn)}</b><b>−{fmt(sec.out)}</b></span></div>
       {sec.list.map(item => item.type === 'entry'
         ? <EntryRow key={item.entry.id} entry={item.entry} groups={groupMap} onOpen={onOpenEntry} onSettle={onSettle} />
-        : <GroupRow key={item.group.id} group={item.group} total={item.total} count={item.entries.length} openCount={item.openCount} onOpen={() => onOpenGroup(item.group.id)} />)}
+        : <GroupRow key={`${item.group.id}-${sec.month}`} group={item.group} total={item.total} count={item.entries.length} openCount={item.openCount} partOf={item.groupCount > item.entries.length ? { count: item.groupCount, total: item.groupTotal } : undefined} onOpen={() => onOpenGroup(item.group.id)} />)}
     </section>)
       : <section className="card">{entries.length || groups.length ? <EmptyState icon={<Search size={22} />} title="Nothing matches" copy="Try another search or switch the view above." /> : <EmptyState icon={<Receipt size={22} />} title="Your activity lives here" copy="Every expense and income you add shows up here, newest first. Tap any entry to change it." action="Add an entry" onAction={onAdd} />}</section>}
   </div>

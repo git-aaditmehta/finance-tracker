@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, CircleAlert, CircleCheck, Info, Search, SearchX, SlidersHorizontal, X } from 'lucide-react'
 import {
-  activeFilterCount, buildInsights, categoryBreakdown, categoryColors, DEFAULT_FILTERS, daysCovered, facetCounts, filterEntries, groupBreakdown, inRange, methodBreakdown,
+  activeFilterCount, buildInsights, categoryBreakdown, categoryColors, comparable, coverage, DEFAULT_FILTERS, facetCounts, firstEntryDate, filterEntries, groupBreakdown, inRange, methodBreakdown,
   monthLabel, monthlySeries, monthOf, NO_GROUP, NOT_SET, PERIOD_LABELS, previousRange, shortDate, splitCategoryKey, summarize, type FacetKey, type Filters, type PeriodPreset, type StatusFilter
 } from '../analytics'
 import type { Entry, EntryKind, ExpenseGroup } from '../model'
@@ -30,12 +30,17 @@ export function Insights({ entries, groups, groupMap, methods, filters, setFilte
   const color = useMemo(() => categoryColors(entries, groupMap), [entries, groupMap])
   const prevRange = previousRange(filters, today)
   const previous = useMemo(() => { const r = previousRange(filters, today); return r ? inRange(filterEntries(entries, filters, ctx, 'period'), r) : null }, [entries, filters, ctx, today])
-  const hasPrev = !!previous && previous.length > 0
+  const firstEntry = useMemo(() => firstEntryDate(entries), [entries])
+  // Compare only with a period you were already recording for, from its first day.
+  const hasPrev = !!previous && previous.length > 0 && comparable(prevRange, firstEntry)
   const s = summarize(filtered)
   const p = hasPrev ? summarize(previous!) : null
   const series = useMemo(() => monthlySeries(filtered, filters, today), [filtered, filters, today])
-  const months = Math.max(1, series.length)
-  const days = daysCovered(filters, filtered, today)
+  // Averages divide by the time actually covered: from your first entry at the earliest, up to today,
+  // with a partly covered month counted by the share of its days.
+  const cov = coverage(filters, today, firstEntry, filtered)
+  const days = cov?.days ?? null
+  const since = cov?.startsAtFirstEntry ? ` · since ${shortDate(cov.from)}` : ''
   const outCats = categoryBreakdown(filtered, 'expense', groupMap)
   const inCats = categoryBreakdown(filtered, 'income', groupMap)
   const before = (kind: EntryKind) => hasPrev ? new Map(categoryBreakdown(previous!, kind, groupMap).map(c => [c.key, c.amount])) : null
@@ -84,10 +89,10 @@ export function Insights({ entries, groups, groupMap, methods, filters, setFilte
       <div className="kpis">
         <Kpi label="Money in" value={fmt(s.income)} tone="in" delta={p ? change(s.income, p.income) : null} goodWhenUp />
         <Kpi label="Money out" value={fmt(s.expense)} tone="out" delta={p ? change(s.expense, p.expense) : null} />
-        <Kpi label={s.net >= 0 ? 'Saved' : 'Overspent'} value={fmt(Math.abs(s.net))} tone={s.net >= 0 ? 'in' : 'out'} sub={s.savingsRate !== null ? `${pct(Math.max(-9.99, s.savingsRate))} of income` : 'No income in period'} />
-        <Kpi label="Avg spend / month" value={fmt(Math.round(s.expense / months))} sub={`over ${months} month${months === 1 ? '' : 's'}`} />
-        <Kpi label="Avg income / month" value={fmt(Math.round(s.income / months))} sub={`over ${months} month${months === 1 ? '' : 's'}`} />
-        <Kpi label="Avg spend / day" value={days ? fmt(Math.round(s.expense / days)) : '–'} sub={days ? `over ${days} day${days === 1 ? '' : 's'}` : undefined} />
+        <Kpi label={s.net >= 0 ? 'Saved' : 'Overspent'} value={fmt(Math.abs(s.net))} tone={s.net >= 0 ? 'in' : 'out'} sub={s.income === 0 ? 'No income in period' : s.net >= 0 ? `${pct(s.net / s.income)} of income` : `${pct(-s.net / s.income)} more than income`} />
+        <Kpi label={cov && cov.months < 1 ? 'Spend pace / month' : 'Avg spend / month'} value={cov ? fmt(perRupee(s.expense / cov.months)) : '–'} sub={cov ? monthsNote(cov.months, cov.days) + since : undefined} />
+        <Kpi label={cov && cov.months < 1 ? 'Income pace / month' : 'Avg income / month'} value={cov ? fmt(perRupee(s.income / cov.months)) : '–'} sub={cov ? monthsNote(cov.months, cov.days) + since : undefined} />
+        <Kpi label="Avg spend / day" value={days ? fmt(perRupee(s.expense / days)) : '–'} sub={days ? `over ${days} day${days === 1 ? '' : 's'}${since}` : undefined} />
         <Kpi label="Biggest expense" value={outCats[0] ? outCats[0].name : '–'} sub={outCats[0] ? `${fmt(outCats[0].amount)} · ${pct(outCats[0].share)}` : undefined} />
         <Kpi label="Top income source" value={inCats[0] ? inCats[0].name : '–'} sub={inCats[0] ? `${fmt(inCats[0].amount)} · ${pct(inCats[0].share)}` : undefined} />
       </div>
@@ -161,6 +166,13 @@ function Kpi({ label, value, sub, tone, delta, goodWhenUp = false }: { label: st
   return <div className={`kpi ${tone ?? ''}`}><span className="kpi-label">{label}</span><b className="kpi-value">{value}</b>
     {delta !== null && delta !== undefined && Number.isFinite(delta) ? <small className={`kpi-delta ${Math.abs(delta) < 0.005 ? '' : good ? 'good' : 'bad'}`}>{delta > 0 ? '+' : delta < 0 ? '−' : ''}{pct(Math.abs(delta))} vs before</small> : sub ? <small>{sub}</small> : null}
   </div>
+}
+/** Averages are shown in whole rupees. */
+const perRupee = (paise: number) => Math.round(paise / 100) * 100
+function monthsNote(months: number, days: number) {
+  if (months < 1) return `projected from ${days} day${days === 1 ? '' : 's'}`
+  const m = Math.round(months * 10) / 10
+  return `over ${Number.isInteger(m) ? m : m.toFixed(1)} month${m === 1 ? '' : 's'}`
 }
 const change = (now: number, before: number) => before > 0 ? (now - before) / before : null
 function periodText(f: Filters) {

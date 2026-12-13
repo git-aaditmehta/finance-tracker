@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allocateGoal, calculateSnapshot, cashHistory, categoryForEntry, expenseBreakdown, goalProgress, scaledProgress, settleEntry, validateBackup, type Entry, type Goal } from '../src/model'
+import { allocateGoal, money, calculateSnapshot, cashHistory, categoryForEntry, expenseBreakdown, goalProgress, scaledProgress, settleEntry, validateBackup, type Entry, type Goal } from '../src/model'
 const entries: Entry[] = [
  { id: '1', kind: 'income', title: 'Salary received', category: 'Salary', amount: 5000000, date: '2026-01-01', status: 'received' },
  { id: '2', kind: 'income', title: 'Expected salary', category: 'Salary', amount: 5000000, date: '2026-02-01', status: 'pending' },
@@ -24,5 +24,6 @@ describe('financial calculations', () => {
  it('lets Other resolve to an optional label, staying Other when blank', () => { expect(categoryForEntry('Other', '  Travel  ')).toBe('Travel'); expect(categoryForEntry('Other', '')).toBe('Other'); expect(categoryForEntry('Food', 'ignored')).toBe('Food') })
  it('clamps goal and benchmark progress', () => { expect(goalProgress({ id: 'g', title: 'g', target: 100, saved: 150, kind: 'goal' })).toBe(100); expect(scaledProgress(-5, 100)).toBe(0); expect(scaledProgress(25, 100)).toBe(25) })
  it('allocates without mutating or exceeding a goal', () => { const g: Goal = { id: 'g', title: 'Home', target: 10000, saved: 2000, kind: 'goal' }; expect(allocateGoal([g], 'g', 3000, 10000)[0].saved).toBe(5000); expect(g.saved).toBe(2000); expect(() => allocateGoal([g], 'g', 9000, 10000)).toThrow(); expect(() => allocateGoal([g], 'g', 1000, 2500)).toThrow('unallocated cash') })
+ it('shows exact amounts, with paise only when there are some', () => { expect(money(117150)).toBe('₹1,171.50'); expect(money(117100)).toBe('₹1,171'); expect(money(1_00_00_000_00)).toBe('₹1,00,00,000') })
  it('rejects unknown backup versions', () => expect(() => validateBackup({ format: 'stillwell-backup', version: 8 })).toThrow())
 })

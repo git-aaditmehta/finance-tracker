@@ -60,7 +60,12 @@ export function visibleCategories(kind: EntryKind, custom: Category[], hidden: s
   return names.filter((n, i) => names.findIndex(m => m.toLowerCase() === n.toLowerCase()) === i)
 }
 
-export const money = (paise: number, currency = 'INR', locale = 'en-IN') => new Intl.NumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: 0 }).format((paise || 0) / 100)
+/** Exact amount: whole rupees when there are no paise, otherwise two decimals, so shown items always add up to shown totals. */
+export const money = (paise: number, currency = 'INR', locale = 'en-IN') => {
+  const value = Math.round(paise || 0)
+  const digits = value % 100 === 0 ? 0 : 2
+  return new Intl.NumberFormat(locale, { style: 'currency', currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value / 100)
+}
 export const rupeesToPaise = (rupees: number) => Math.round(rupees * 100)
 export const paiseToRupees = (paise: number) => paise / 100
 export const isSettled = (entry: Entry) => entry.status === 'received' || entry.status === 'paid'

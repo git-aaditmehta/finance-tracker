@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ArrowRight, Banknote, Check, ChevronLeft, ChevronRight, FolderOpen, Plus, Receipt, Target } from 'lucide-react'
-import { addMonths, buildActivity, categoryBreakdown, categoryColors, monthLabel, monthOf, summarize, type Filters } from '../analytics'
+import { addMonths, buildActivity, categoryBreakdown, categoryColors, firstEntryDate, monthEnd, monthLabel, monthOf, summarize, type Filters } from '../analytics'
 import { cashHistory, isSettled, scaledProgress, type Bill, type Entry, type EntryKind, type ExpenseGroup, type Goal, type Salary } from '../model'
 import { EmptyState, EntryRow, GroupRow, ordinal, Segmented, ShareList, todayISO, useFmt } from '../ui'
 import { Donut, tooltipStyle } from './Charts'
@@ -26,14 +26,22 @@ export function Overview(p: Props) {
   const lastMonth = addMonths(thisMonth, -1)
   const sameDayLast = `${lastMonth}-${today.slice(8)}`
   const then = summarize(settled.filter(e => monthOf(e.date) === lastMonth && e.date <= sameDayLast))
-  const spendChange = then.expense > 0 ? (now.expense - then.expense) / then.expense : null
+  const firstEntry = firstEntryDate(p.entries)
+  // Only compare with last month if you were already recording from its first day.
+  const lastMonthCovered = !!firstEntry && firstEntry <= `${lastMonth}-01`
+  const spendChange = lastMonthCovered && then.expense > 0 ? (now.expense - then.expense) / then.expense : null
   const unpaid = p.entries.filter(e => e.status === 'unpaid')
   const expected = p.entries.filter(e => e.status === 'pending')
 
   // Category card for any month.
   const inMonth = settled.filter(e => monthOf(e.date) === month)
   const cats = categoryBreakdown(inMonth, kind, p.groupMap)
-  const prevCats = new Map(categoryBreakdown(settled.filter(e => monthOf(e.date) === addMonths(month, -1)), kind, p.groupMap).map(c => [c.key, c.amount]))
+  // The month before, cut to the same days when looking at the current, unfinished month.
+  const prevMonth = addMonths(month, -1)
+  const prevEnd = month === thisMonth ? (`${prevMonth}-${today.slice(8)}` < monthEnd(prevMonth) ? `${prevMonth}-${today.slice(8)}` : monthEnd(prevMonth)) : monthEnd(prevMonth)
+  const prevCovered = !!firstEntry && firstEntry <= `${prevMonth}-01`
+  const prevCats = new Map(prevCovered ? categoryBreakdown(settled.filter(e => monthOf(e.date) === prevMonth && e.date <= prevEnd), kind, p.groupMap).map(c => [c.key, c.amount]) : [])
+  const vsLabel = month === thisMonth ? `1–${Number(prevEnd.slice(8))} ${monthLabel(prevMonth).split(' ')[0]}` : monthLabel(prevMonth).split(' ')[0]
   const catTotal = cats.reduce((n, c) => n + c.amount, 0)
 
   const activity = buildActivity(p.entries, p.groups).slice(0, 5)
@@ -62,7 +70,7 @@ export function Overview(p: Props) {
           <div><span>{now.net >= 0 ? 'Saved' : 'Overspent'}</span><b className={now.net < 0 ? 'neg' : ''}>{fmt(Math.abs(now.net))}</b></div>
         </div>
         {now.income > 0 && <div className="spend-meter" aria-label={`Spent ${Math.round(now.expense / now.income * 100)}% of income`}><span style={{ width: `${Math.min(100, now.expense / now.income * 100)}%` }} className={now.expense > now.income ? 'over' : ''} /></div>}
-        <p className="muted small">{spendChange === null ? 'Spending comparisons appear once last month has entries.' : Math.abs(spendChange) < 0.05 ? 'Spending is on par with this point last month.' : `Spending is ${spendChange > 0 ? 'up' : 'down'} ${Math.round(Math.abs(spendChange) * 100)}% vs this point last month.`}</p>
+        <p className="muted small">{spendChange === null ? 'Comparisons with last month appear once you’ve tracked a full month.' : Math.abs(spendChange) < 0.05 ? 'Spending is on par with this point last month.' : `Spending is ${spendChange > 0 ? 'up' : 'down'} ${Math.round(Math.abs(spendChange) * 100)}% vs this point last month.`}</p>
         {(unpaid.length > 0 || expected.length > 0) && <button className="alert-line" onClick={() => p.onGo('Activity')}><Receipt size={16} /><span>{unpaid.length > 0 && <span className="alert-part">{fmt(unpaid.reduce((n, e) => n + e.amount, 0))} to pay ({unpaid.length})</span>}{expected.length > 0 && <span className="alert-part">{fmt(expected.reduce((n, e) => n + e.amount, 0))} expected in ({expected.length})</span>}</span><ArrowRight size={15} /></button>}
       </section>
     </div>
@@ -79,7 +87,7 @@ export function Overview(p: Props) {
           <div className="stepper"><button className="icon-button" onClick={() => setMonth(addMonths(month, -1))} aria-label="Previous month"><ChevronLeft size={17} /></button><span>{monthLabel(month)}</span><button className="icon-button" onClick={() => setMonth(addMonths(month, 1))} disabled={month >= thisMonth} aria-label="Next month"><ChevronRight size={17} /></button></div>
         </div>
         <Segmented label="Show" value={kind} onChange={setKind} options={[{ value: 'expense', label: 'Spending' }, { value: 'income', label: 'Income' }]} />
-        {cats.length ? <div className="cat-block mt"><Donut items={cats} color={color} label={kind === 'expense' ? 'Spent' : 'Earned'} total={catTotal} /><ShareList items={cats.map(c => ({ ...c, delta: prevCats.size ? c.amount - (prevCats.get(c.key) ?? 0) : null }))} vs={monthLabel(addMonths(month, -1)).split(' ')[0]} color={color} limit={6} onSelect={k => p.onExplore({ period: 'months', months: [month], kinds: [kind], categories: [k] })} /></div>
+        {cats.length ? <div className="cat-block mt"><Donut items={cats} color={color} label={kind === 'expense' ? 'Spent' : 'Earned'} total={catTotal} /><ShareList items={cats.map(c => ({ ...c, delta: prevCovered ? c.amount - (prevCats.get(c.key) ?? 0) : null }))} vs={vsLabel} color={color} limit={6} onSelect={k => p.onExplore({ period: 'months', months: [month], kinds: [kind], categories: [k] })} /></div>
           : <p className="muted pad">No {kind === 'expense' ? 'paid spending' : 'received income'} in {monthLabel(month, 'long')}.</p>}
         {cats.length > 0 && <button className="link mt" onClick={() => p.onExplore({ period: 'months', months: [month], kinds: [kind] })}>Full breakdown<ArrowRight size={14} /></button>}
       </section>

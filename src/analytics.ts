@@ -218,22 +218,33 @@ export function buildInsights(current: Entry[], previous: Entry[] | null, prevLa
   }
   const biggest = current.filter(e => e.kind === 'expense').sort((a, b) => b.amount - a.amount)[0]
   if (biggest && s.expenseCount > 2) out.push({ tone: 'neutral', text: `Largest single expense: ${biggest.title}, ${fmt(biggest.amount)} on ${shortDate(biggest.date)}.` })
-  if (days && days > 1 && s.expense > 0) out.push({ tone: 'neutral', text: `That works out to ${fmt(Math.round(s.expense / days))} a day across ${days} days.` })
+  if (days && days > 1 && s.expense > 0) out.push({ tone: 'neutral', text: `That works out to ${fmt(Math.round(s.expense / days / 100) * 100)} a day across ${days} days.` })
   return out.slice(0, 5)
 }
 
 export type ActivityItem =
   | { type: 'entry'; entry: Entry; date: string }
-  | { type: 'group'; group: ExpenseGroup; entries: Entry[]; total: number; settledTotal: number; openCount: number; date: string }
-/** The activity list: ordinary entries, plus one line per group carrying the group's total. */
-export function buildActivity(entries: Entry[], groups: ExpenseGroup[]): ActivityItem[] {
+  | { type: 'group'; group: ExpenseGroup; entries: Entry[]; total: number; settledTotal: number; openCount: number; date: string; groupCount: number; groupTotal: number }
+/**
+ * The activity list: ordinary entries, plus one line per group carrying the group's total.
+ * With splitByMonth, a group spanning months gets one line per month carrying that month's part,
+ * so every month's lines add up to that month's real total.
+ */
+export function buildActivity(entries: Entry[], groups: ExpenseGroup[], splitByMonth = false): ActivityItem[] {
   const members = new Map<string, Entry[]>(groups.map(g => [g.id, []]))
   const items: ActivityItem[] = []
   for (const e of entries) { const list = e.groupId ? members.get(e.groupId) : undefined; if (list) list.push(e); else items.push({ type: 'entry', entry: e, date: e.date }) }
+  const line = (g: ExpenseGroup, list: Entry[], all: Entry[], date: string): ActivityItem => {
+    const settled = list.filter(isSettled)
+    return { type: 'group', group: g, entries: list, total: list.reduce((n, e) => n + e.amount, 0), settledTotal: settled.reduce((n, e) => n + e.amount, 0), openCount: list.length - settled.length, date, groupCount: all.length, groupTotal: all.reduce((n, e) => n + e.amount, 0) }
+  }
   for (const g of groups) {
     const list = members.get(g.id)!.sort((a, b) => b.date.localeCompare(a.date))
-    const settled = list.filter(isSettled)
-    items.push({ type: 'group', group: g, entries: list, total: list.reduce((n, e) => n + e.amount, 0), settledTotal: settled.reduce((n, e) => n + e.amount, 0), openCount: list.length - settled.length, date: list[0]?.date ?? g.startDate ?? g.createdAt.slice(0, 10) })
+    const fallback = g.startDate ?? g.createdAt.slice(0, 10)
+    if (!splitByMonth || !list.length) { items.push(line(g, list, list, list[0]?.date ?? fallback)); continue }
+    const byMonth = new Map<string, Entry[]>()
+    for (const e of list) byMonth.set(monthOf(e.date), [...(byMonth.get(monthOf(e.date)) ?? []), e])
+    for (const part of byMonth.values()) items.push(line(g, part, list, part[0].date))
   }
   return items.sort((a, b) => b.date.localeCompare(a.date))
 }
@@ -241,30 +252,65 @@ export function groupStats(group: ExpenseGroup, members: Entry[], groups: Map<st
   const total = members.reduce((n, e) => n + e.amount, 0)
   const paid = members.filter(isSettled).reduce((n, e) => n + e.amount, 0)
   const dates = members.map(e => e.date).sort()
-  const from = group.startDate ?? dates[0]
-  const lastDay = group.endDate ?? (group.closed ? dates[dates.length - 1] : (dates[dates.length - 1] && dates[dates.length - 1] > today ? dates[dates.length - 1] : today))
-  const days = from && lastDay && lastDay >= from ? daysBetween(from, lastDay) : null
+  const first = dates[0], last = dates[dates.length - 1]
+  // From the trip's start (or first item) to today, or to its end date once that has passed,
+  // and always far enough to include every item.
+  const from = [group.startDate, first].filter(Boolean).sort()[0]
+  let to = group.endDate ? (group.endDate < today ? group.endDate : today) : group.closed ? (last ?? today) : today
+  if (last && last > to) to = last
+  const days = from && to >= from ? daysBetween(from, to) : null
   const byDay = new Map<string, Entry[]>()
   for (const e of [...members].sort((a, b) => b.date.localeCompare(a.date))) byDay.set(e.date, [...(byDay.get(e.date) ?? []), e])
-  return { total, paid, unpaid: total - paid, count: members.length, days, perDay: days ? Math.round(total / days) : null, byCategory: categoryBreakdown(members, 'expense', groups), byDay: [...byDay] }
+  return { total, paid, unpaid: total - paid, count: members.length, days, perDay: days ? Math.round(total / days / 100) * 100 : null, byCategory: categoryBreakdown(members, 'expense', groups), byDay: [...byDay] }
 }
 
-/** Days the filtered period actually spans, up to today: the divisor for "per day" figures. */
-export function daysCovered(f: Filters, entries: Entry[], today: string): number | null {
-  if (f.period === 'months' && f.months.length) {
-    let days = 0
-    for (const m of f.months) {
-      if (`${m}-01` > today) continue
-      const end = monthEnd(m)
-      days += daysBetween(`${m}-01`, end < today ? end : today)
-    }
-    return days || null
-  }
-  const dates = entries.map(e => e.date).sort()
-  const range = periodRange(f, today)
-  const from = range && range.from > '0000-01-01' ? range.from : dates[0]
-  let to = range && range.to < '9999-12-31' ? range.to : (dates[dates.length - 1] > today ? dates[dates.length - 1] : today)
-  if (to > today && !(dates.length && dates[dates.length - 1] > today)) to = today
-  if (!from || !to || to < from) return null
-  return daysBetween(from, to)
+export interface Coverage {
+  /** First and last day counted. */
+  from: string
+  to: string
+  /** Calendar days counted. */
+  days: number
+  /** Months counted, where a partly covered month counts as the share of its days covered. */
+  months: number
+  /** True when the period starts before your first entry, so counting starts at that entry instead. */
+  startsAtFirstEntry: boolean
 }
+/**
+ * The stretch of time an average should divide by: the selected period, but never before your
+ * first entry, never after today (unless entries in view are dated later), and with partly
+ * covered months counted by the share of their days.
+ */
+export function coverage(f: Filters, today: string, firstEntry: string | undefined, entriesInView: Entry[] = []): Coverage | null {
+  if (!firstEntry) return null
+  const latest = entriesInView.reduce((m, e) => e.date > m ? e.date : m, '')
+  const end = latest > today ? latest : today
+  const spans: DateRange[] = []
+  let nominalFrom: string
+  if (f.period === 'months' && f.months.length) {
+    const sorted = [...f.months].sort()
+    nominalFrom = `${sorted[0]}-01`
+    for (const m of sorted) spans.push({ from: `${m}-01`, to: monthEnd(m) })
+  } else {
+    const r = periodRange(f, today)
+    nominalFrom = r && r.from > '0000-01-01' ? r.from : firstEntry
+    spans.push({ from: nominalFrom, to: r && r.to < '9999-12-31' ? r.to : end })
+  }
+  let days = 0, months = 0, from = '', to = ''
+  for (const span of spans) {
+    const a = span.from > firstEntry ? span.from : firstEntry
+    const b = span.to < end ? span.to : end
+    if (b < a) continue
+    if (!from || a < from) from = a
+    if (!to || b > to) to = b
+    days += daysBetween(a, b)
+    for (let m = monthOf(a); m <= monthOf(b); m = addMonths(m, 1)) {
+      const ms = `${m}-01`, me = monthEnd(m)
+      months += daysBetween(ms > a ? ms : a, me < b ? me : b) / Number(me.slice(8))
+    }
+  }
+  if (!days) return null
+  return { from, to, days, months, startsAtFirstEntry: firstEntry > nominalFrom }
+}
+/** A comparison is fair only if you were already recording on the first day of the earlier period. */
+export function comparable(prev: DateRange | null, firstEntry: string | undefined) { return !!prev && !!firstEntry && firstEntry <= prev.from }
+export const firstEntryDate = (entries: Entry[]) => entries.reduce<string | undefined>((m, e) => !m || e.date < m ? e.date : m, undefined)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildActivity, buildInsights, categoryBreakdown, daysCovered, DEFAULT_FILTERS, facetCounts, filterEntries, groupStats, monthlySeries, NO_GROUP, previousRange, summarize, type Filters } from '../src/analytics'
+import { buildActivity, buildInsights, categoryBreakdown, comparable, coverage, DEFAULT_FILTERS, firstEntryDate, facetCounts, filterEntries, groupStats, monthlySeries, NO_GROUP, previousRange, summarize, type Filters } from '../src/analytics'
 import type { Entry, ExpenseGroup } from '../src/model'
 
 const today = '2026-12-13'
@@ -74,9 +74,31 @@ describe('aggregates', () => {
     expect(previousRange(f({ period: 'all' }), today)).toBeNull()
     expect(previousRange(f({ period: 'this-month' }), '2026-03-31')).toMatchObject({ to: '2026-02-28' })
   })
-  it('counts days covered up to today for daily averages', () => {
-    expect(daysCovered(f({ period: 'this-month' }), [], today)).toBe(13)
-    expect(daysCovered(f({ period: 'months', months: ['2026-11', '2026-12'] }), [], today)).toBe(43)
+  it('counts time for averages from your first entry, with the current month partly covered', () => {
+    // Started on 1 Oct; "last 6 months" runs Jul–Dec but only Oct, Nov and 13 of Dec's 31 days count.
+    const c = coverage(f({ period: 'last-6' }), today, '2026-10-01')!
+    expect(c).toMatchObject({ from: '2026-10-01', to: '2026-12-13', days: 74, startsAtFirstEntry: true })
+    expect(c.months).toBeCloseTo(2 + 13 / 31)
+    // Started mid-month: 20–30 Nov is 11 of 30 days.
+    expect(coverage(f({ period: 'last-3' }), today, '2026-11-20')!.months).toBeCloseTo(11 / 30 + 13 / 31)
+    // A finished month you recorded all of counts as exactly one.
+    expect(coverage(f({ period: 'last-month' }), today, '2026-01-01')).toMatchObject({ days: 30, months: 1, startsAtFirstEntry: false })
+    expect(coverage(f({ period: 'this-month' }), today, '2026-01-01')).toMatchObject({ days: 13 })
+    expect(coverage(f({ period: 'months', months: ['2026-11', '2026-12'] }), today, '2026-01-01')).toMatchObject({ days: 43 })
+    expect(coverage(f({ period: 'months', months: ['2026-06'] }), today, '2026-10-01')).toBeNull()
+    expect(coverage(f({ period: 'all' }), today, '2026-10-01')).toMatchObject({ from: '2026-10-01', to: today, days: 74 })
+    expect(coverage(DEFAULT_FILTERS, today, undefined)).toBeNull()
+  })
+  it('extends coverage to future-dated entries in view', () => {
+    const expected = [e('x', 'income', 'Freelance', 100, '2026-12-20', { status: 'pending' })]
+    expect(coverage(f({ period: 'this-month', statuses: [] }), today, '2026-01-01', expected)).toMatchObject({ to: '2026-12-20', days: 20 })
+  })
+  it('compares only with periods you were recording from their first day', () => {
+    expect(comparable({ from: '2026-11-01', to: '2026-11-13' }, '2026-10-01')).toBe(true)
+    expect(comparable({ from: '2026-11-01', to: '2026-11-13' }, '2026-11-01')).toBe(true)
+    expect(comparable({ from: '2026-11-01', to: '2026-11-13' }, '2026-11-05')).toBe(false)
+    expect(comparable(null, '2026-01-01')).toBe(false)
+    expect(firstEntryDate(entries)).toBe('2026-10-01')
   })
   it('writes plain-language observations', () => {
     const cur = filterEntries(entries, f({ period: 'this-month' }), ctx)
@@ -89,6 +111,12 @@ describe('aggregates', () => {
 })
 
 describe('activity list and group stats', () => {
+  it('splits a group across months so each month adds up', () => {
+    const spanning = [e('nov-part', 'expense', 'Food', 1000, '2026-11-30', { groupId: 'goa' }), e('dec-part', 'expense', 'Food', 2500, '2026-12-01', { groupId: 'goa' })]
+    const lines = buildActivity(spanning, [goa], true).filter(i => i.type === 'group')
+    expect(lines.map(i => i.type === 'group' && [i.date.slice(0, 7), i.total, i.groupTotal, i.groupCount])).toEqual([['2026-12', 2500, 3500, 2], ['2026-11', 1000, 3500, 2]])
+    expect(buildActivity(spanning, [goa]).filter(i => i.type === 'group')).toHaveLength(1)
+  })
   it('shows a group as one line carrying its total', () => {
     const items = buildActivity(entries, [goa])
     const group = items.find(i => i.type === 'group')
@@ -98,6 +126,10 @@ describe('activity list and group stats', () => {
   it('works out budget use, days and spend per day', () => {
     const stats = groupStats(goa, entries.filter(x => x.groupId === 'goa'), groups, today)
     expect(stats).toMatchObject({ total: 1500000, count: 2, days: 4, perDay: 375000 })
+    // Mid-trip, per day divides by the days so far, not the planned length.
+    expect(groupStats(goa, entries.filter(x => x.groupId === 'goa'), groups, '2026-12-02')).toMatchObject({ days: 2, perDay: 750000 })
+    // An ongoing group with no end date counts up to today.
+    expect(groupStats({ ...goa, endDate: undefined }, entries.filter(x => x.groupId === 'goa'), groups, today).days).toBe(13)
     expect(stats.byDay.map(([d]) => d)).toEqual(['2026-12-02', '2026-12-01'])
   })
 })

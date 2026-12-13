@@ -16,7 +16,7 @@ export function monthlyNeeded(goal: Pick<Goal, 'target' | 'saved' | 'targetDate'
   if (!goal.targetDate || goal.saved >= goal.target) return null
   const [ty, tm] = goal.targetDate.split('-').map(Number), [y, m] = today.split('-').map(Number)
   const months = Math.max(1, (ty - y) * 12 + (tm - m))
-  return { months, amount: Math.ceil((goal.target - goal.saved) / months), past: goal.targetDate < today }
+  return { months, amount: Math.ceil((goal.target - goal.saved) / months / 100) * 100, past: goal.targetDate < today }
 }
 
 export function GoalForm({ initial, multiplier: defaultMultiplier, unallocated, onSave, onDelete, onClose }: { initial?: Goal; multiplier: number; unallocated: number; onSave: (g: Goal, multiplier?: number) => Promise<void>; onDelete?: () => void; onClose: () => void }) {
