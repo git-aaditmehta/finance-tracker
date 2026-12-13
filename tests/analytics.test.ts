@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildActivity, buildInsights, categoryBreakdown, comparable, coverage, DEFAULT_FILTERS, firstEntryDate, facetCounts, filterEntries, groupStats, monthlySeries, NO_GROUP, previousRange, summarize, type Filters } from '../src/analytics'
+import { buildActivity, buildInsights, categoryBreakdown, coverage, recorded, DEFAULT_FILTERS, firstEntryDate, facetCounts, filterEntries, groupStats, monthlySeries, NO_GROUP, previousRange, summarize, type Filters } from '../src/analytics'
 import type { Entry, ExpenseGroup } from '../src/model'
 
 const today = '2026-12-13'
@@ -74,30 +74,36 @@ describe('aggregates', () => {
     expect(previousRange(f({ period: 'all' }), today)).toBeNull()
     expect(previousRange(f({ period: 'this-month' }), '2026-03-31')).toMatchObject({ to: '2026-02-28' })
   })
-  it('counts time for averages from your first entry, with the current month partly covered', () => {
-    // Started on 1 Oct; "last 6 months" runs Jul–Dec but only Oct, Nov and 13 of Dec's 31 days count.
-    const c = coverage(f({ period: 'last-6' }), today, '2026-10-01')!
+  it('averages over recorded months: the first month whole, the current month for its days so far', () => {
+    // Started 20 Oct: Oct and Nov count whole, Dec counts 13 of 31 days.
+    const c = coverage(f({ period: 'last-6' }), today, '2026-10-20')!
     expect(c).toMatchObject({ from: '2026-10-01', to: '2026-12-13', days: 74, startsAtFirstEntry: true })
     expect(c.months).toBeCloseTo(2 + 13 / 31)
-    // Started mid-month: 20–30 Nov is 11 of 30 days.
-    expect(coverage(f({ period: 'last-3' }), today, '2026-11-20')!.months).toBeCloseTo(11 / 30 + 13 / 31)
-    // A finished month you recorded all of counts as exactly one.
+    // The worked example: ₹1,27,650 over 2 + 13/31 months is ₹52,762 a month, not ₹21,275 (÷6).
+    expect(Math.round(12765000 / c.months / 100)).toBe(52762)
+    // A month with even one entry counts whole.
+    expect(coverage(f({ period: 'last-3' }), today, '2026-11-30')!.months).toBeCloseTo(1 + 13 / 31)
+    // Started this month: only the days so far.
+    expect(coverage(f({ period: 'last-6' }), today, '2026-12-10')).toMatchObject({ days: 13 })
+    expect(coverage(f({ period: 'last-6' }), today, '2026-12-10')!.months).toBeCloseTo(13 / 31)
+    // Finished months count exactly one each.
     expect(coverage(f({ period: 'last-month' }), today, '2026-01-01')).toMatchObject({ days: 30, months: 1, startsAtFirstEntry: false })
+    expect(coverage(f({ period: 'last-month' }), today, '2026-11-25')).toMatchObject({ months: 1, startsAtFirstEntry: false })
     expect(coverage(f({ period: 'this-month' }), today, '2026-01-01')).toMatchObject({ days: 13 })
     expect(coverage(f({ period: 'months', months: ['2026-11', '2026-12'] }), today, '2026-01-01')).toMatchObject({ days: 43 })
     expect(coverage(f({ period: 'months', months: ['2026-06'] }), today, '2026-10-01')).toBeNull()
-    expect(coverage(f({ period: 'all' }), today, '2026-10-01')).toMatchObject({ from: '2026-10-01', to: today, days: 74 })
+    expect(coverage(f({ period: 'all' }), today, '2026-10-20')).toMatchObject({ from: '2026-10-01', to: today, days: 74 })
     expect(coverage(DEFAULT_FILTERS, today, undefined)).toBeNull()
   })
   it('extends coverage to future-dated entries in view', () => {
     const expected = [e('x', 'income', 'Freelance', 100, '2026-12-20', { status: 'pending' })]
     expect(coverage(f({ period: 'this-month', statuses: [] }), today, '2026-01-01', expected)).toMatchObject({ to: '2026-12-20', days: 20 })
   })
-  it('compares only with periods you were recording from their first day', () => {
-    expect(comparable({ from: '2026-11-01', to: '2026-11-13' }, '2026-10-01')).toBe(true)
-    expect(comparable({ from: '2026-11-01', to: '2026-11-13' }, '2026-11-01')).toBe(true)
-    expect(comparable({ from: '2026-11-01', to: '2026-11-13' }, '2026-11-05')).toBe(false)
-    expect(comparable(null, '2026-01-01')).toBe(false)
+  it('compares with an earlier period once it has any entry, even on one day', () => {
+    expect(recorded({ from: '2026-11-01', to: '2026-11-13' }, entries)).toBe(true)
+    expect(recorded({ from: '2026-11-01', to: '2026-11-13' }, [e('late', 'expense', 'Food', 1, '2026-11-13')])).toBe(true)
+    expect(recorded({ from: '2026-09-01', to: '2026-09-30' }, entries)).toBe(false)
+    expect(recorded(null, entries)).toBe(false)
     expect(firstEntryDate(entries)).toBe('2026-10-01')
   })
   it('writes plain-language observations', () => {

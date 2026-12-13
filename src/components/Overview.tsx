@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ArrowRight, Banknote, Check, ChevronLeft, ChevronRight, FolderOpen, Plus, Receipt, Target } from 'lucide-react'
-import { addMonths, buildActivity, categoryBreakdown, categoryColors, firstEntryDate, monthEnd, monthLabel, monthOf, summarize, type Filters } from '../analytics'
+import { addMonths, buildActivity, categoryBreakdown, categoryColors, monthEnd, monthLabel, monthOf, summarize, type Filters } from '../analytics'
 import { cashHistory, isSettled, scaledProgress, type Bill, type Entry, type EntryKind, type ExpenseGroup, type Goal, type Salary } from '../model'
 import { EmptyState, EntryRow, GroupRow, ordinal, Segmented, ShareList, todayISO, useFmt } from '../ui'
 import { Donut, tooltipStyle } from './Charts'
@@ -26,9 +26,8 @@ export function Overview(p: Props) {
   const lastMonth = addMonths(thisMonth, -1)
   const sameDayLast = `${lastMonth}-${today.slice(8)}`
   const then = summarize(settled.filter(e => monthOf(e.date) === lastMonth && e.date <= sameDayLast))
-  const firstEntry = firstEntryDate(p.entries)
-  // Only compare with last month if you were already recording from its first day.
-  const lastMonthCovered = !!firstEntry && firstEntry <= `${lastMonth}-01`
+  // Last month counts as recorded once it has any entry.
+  const lastMonthCovered = p.entries.some(e => monthOf(e.date) === lastMonth)
   const spendChange = lastMonthCovered && then.expense > 0 ? (now.expense - then.expense) / then.expense : null
   const unpaid = p.entries.filter(e => e.status === 'unpaid')
   const expected = p.entries.filter(e => e.status === 'pending')
@@ -39,7 +38,7 @@ export function Overview(p: Props) {
   // The month before, cut to the same days when looking at the current, unfinished month.
   const prevMonth = addMonths(month, -1)
   const prevEnd = month === thisMonth ? (`${prevMonth}-${today.slice(8)}` < monthEnd(prevMonth) ? `${prevMonth}-${today.slice(8)}` : monthEnd(prevMonth)) : monthEnd(prevMonth)
-  const prevCovered = !!firstEntry && firstEntry <= `${prevMonth}-01`
+  const prevCovered = p.entries.some(e => monthOf(e.date) === prevMonth)
   const prevCats = new Map(prevCovered ? categoryBreakdown(settled.filter(e => monthOf(e.date) === prevMonth && e.date <= prevEnd), kind, p.groupMap).map(c => [c.key, c.amount]) : [])
   const vsLabel = month === thisMonth ? `1–${Number(prevEnd.slice(8))} ${monthLabel(prevMonth).split(' ')[0]}` : monthLabel(prevMonth).split(' ')[0]
   const catTotal = cats.reduce((n, c) => n + c.amount, 0)
@@ -70,7 +69,7 @@ export function Overview(p: Props) {
           <div><span>{now.net >= 0 ? 'Saved' : 'Overspent'}</span><b className={now.net < 0 ? 'neg' : ''}>{fmt(Math.abs(now.net))}</b></div>
         </div>
         {now.income > 0 && <div className="spend-meter" aria-label={`Spent ${Math.round(now.expense / now.income * 100)}% of income`}><span style={{ width: `${Math.min(100, now.expense / now.income * 100)}%` }} className={now.expense > now.income ? 'over' : ''} /></div>}
-        <p className="muted small">{spendChange === null ? 'Comparisons with last month appear once you’ve tracked a full month.' : Math.abs(spendChange) < 0.05 ? 'Spending is on par with this point last month.' : `Spending is ${spendChange > 0 ? 'up' : 'down'} ${Math.round(Math.abs(spendChange) * 100)}% vs this point last month.`}</p>
+        <p className="muted small">{spendChange === null ? 'Comparisons with last month appear once last month has entries.' : Math.abs(spendChange) < 0.05 ? 'Spending is on par with this point last month.' : `Spending is ${spendChange > 0 ? 'up' : 'down'} ${Math.round(Math.abs(spendChange) * 100)}% vs this point last month.`}</p>
         {(unpaid.length > 0 || expected.length > 0) && <button className="alert-line" onClick={() => p.onGo('Activity')}><Receipt size={16} /><span>{unpaid.length > 0 && <span className="alert-part">{fmt(unpaid.reduce((n, e) => n + e.amount, 0))} to pay ({unpaid.length})</span>}{expected.length > 0 && <span className="alert-part">{fmt(expected.reduce((n, e) => n + e.amount, 0))} expected in ({expected.length})</span>}</span><ArrowRight size={15} /></button>}
       </section>
     </div>

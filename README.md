@@ -30,8 +30,8 @@ Create an optimized installable PWA build with `npm run build`, then serve `dist
 ## Insights rules
 
 - By default Insights counts only paid expenses and received income, so totals match money that actually moved. Use the Status filter to include unpaid and expected items.
-- Averages divide by the time actually covered: the selected period, but never before your first entry and never past today. A partly covered month counts by the share of its days, so 13 days of December count as 13/31 of a month. When the covered time is under a month, the figure is labelled a monthly *pace*.
-- Comparisons use the period just before. "This month" and "This year" compare with the same days of the previous month or year. A comparison only appears if you were already recording on the first day of the earlier period, so a part-recorded period never makes the change look bigger than it was. The home screen's category changes follow the same rules.
+- Averages divide by the months you have recorded within the selected period. A month with even one entry counts as a whole month, so counting starts on the 1st of the month of your first entry. The current month counts only for the days so far (13 days of December = 13/31 of a month). Per-day averages use the same days. When that adds up to less than a month, the figure is labelled a monthly *pace*.
+- Comparisons use the period just before. "This month" and "This year" compare with the same days of the previous month or year. A comparison shows once the earlier period has at least one entry. The home screen's category changes follow the same rules.
 - In Activity, a group that spans months shows one line per month carrying that month's part, so each month's lines add up to its total. The group itself always shows its full total.
 - Amounts are shown exactly: paise appear whenever an amount has them. Averages are rounded to whole rupees.
 

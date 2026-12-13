@@ -270,18 +270,20 @@ export interface Coverage {
   to: string
   /** Calendar days counted. */
   days: number
-  /** Months counted, where a partly covered month counts as the share of its days covered. */
+  /** Months counted. Every month you have recorded counts whole; the current month counts its days so far. */
   months: number
-  /** True when the period starts before your first entry, so counting starts at that entry instead. */
+  /** True when the period starts before the month of your first entry, so counting starts there instead. */
   startsAtFirstEntry: boolean
 }
 /**
- * The stretch of time an average should divide by: the selected period, but never before your
- * first entry, never after today (unless entries in view are dated later), and with partly
- * covered months counted by the share of their days.
+ * The stretch of time an average divides by: the selected period, starting no earlier than the
+ * 1st of the month of your first entry (a month with even one entry counts as a whole month),
+ * and ending today, so the current month counts only for the days so far. Entries in view dated
+ * after today extend the end. A custom date range that cuts a month counts that month by its share of days.
  */
-export function coverage(f: Filters, today: string, firstEntry: string | undefined, entriesInView: Entry[] = []): Coverage | null {
-  if (!firstEntry) return null
+export function coverage(f: Filters, today: string, firstEntryDate: string | undefined, entriesInView: Entry[] = []): Coverage | null {
+  if (!firstEntryDate) return null
+  const firstEntry = `${monthOf(firstEntryDate)}-01`
   const latest = entriesInView.reduce((m, e) => e.date > m ? e.date : m, '')
   const end = latest > today ? latest : today
   const spans: DateRange[] = []
@@ -311,6 +313,6 @@ export function coverage(f: Filters, today: string, firstEntry: string | undefin
   if (!days) return null
   return { from, to, days, months, startsAtFirstEntry: firstEntry > nominalFrom }
 }
-/** A comparison is fair only if you were already recording on the first day of the earlier period. */
-export function comparable(prev: DateRange | null, firstEntry: string | undefined) { return !!prev && !!firstEntry && firstEntry <= prev.from }
+/** An earlier period can be compared with once it has at least one entry of any kind. */
+export function recorded(range: DateRange | null, entries: Entry[]) { return !!range && entries.some(e => e.date >= range.from && e.date <= range.to) }
 export const firstEntryDate = (entries: Entry[]) => entries.reduce<string | undefined>((m, e) => !m || e.date < m ? e.date : m, undefined)

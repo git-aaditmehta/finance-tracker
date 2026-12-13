@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, CircleAlert, CircleCheck, Info, Search, SearchX, SlidersHorizontal, X } from 'lucide-react'
 import {
-  activeFilterCount, buildInsights, categoryBreakdown, categoryColors, comparable, coverage, DEFAULT_FILTERS, facetCounts, firstEntryDate, filterEntries, groupBreakdown, inRange, methodBreakdown,
+  activeFilterCount, buildInsights, categoryBreakdown, categoryColors, coverage, DEFAULT_FILTERS, facetCounts, firstEntryDate, recorded, filterEntries, groupBreakdown, inRange, methodBreakdown,
   monthLabel, monthlySeries, monthOf, NO_GROUP, NOT_SET, PERIOD_LABELS, previousRange, shortDate, splitCategoryKey, summarize, type FacetKey, type Filters, type PeriodPreset, type StatusFilter
 } from '../analytics'
 import type { Entry, EntryKind, ExpenseGroup } from '../model'
@@ -31,16 +31,16 @@ export function Insights({ entries, groups, groupMap, methods, filters, setFilte
   const prevRange = previousRange(filters, today)
   const previous = useMemo(() => { const r = previousRange(filters, today); return r ? inRange(filterEntries(entries, filters, ctx, 'period'), r) : null }, [entries, filters, ctx, today])
   const firstEntry = useMemo(() => firstEntryDate(entries), [entries])
-  // Compare only with a period you were already recording for, from its first day.
-  const hasPrev = !!previous && previous.length > 0 && comparable(prevRange, firstEntry)
+  // Compare once the earlier period has any entry at all: a month with one entry counts as recorded.
+  const hasPrev = !!previous && recorded(prevRange, entries)
   const s = summarize(filtered)
   const p = hasPrev ? summarize(previous!) : null
   const series = useMemo(() => monthlySeries(filtered, filters, today), [filtered, filters, today])
-  // Averages divide by the time actually covered: from your first entry at the earliest, up to today,
-  // with a partly covered month counted by the share of its days.
+  // Averages divide by the months you have recorded: from the month of your first entry (counted whole)
+  // up to today, with the current month counted for its days so far.
   const cov = coverage(filters, today, firstEntry, filtered)
   const days = cov?.days ?? null
-  const since = cov?.startsAtFirstEntry ? ` · since ${shortDate(cov.from)}` : ''
+  const since = cov?.startsAtFirstEntry ? ` · since ${monthLabel(monthOf(cov.from), 'medium')}` : ''
   const outCats = categoryBreakdown(filtered, 'expense', groupMap)
   const inCats = categoryBreakdown(filtered, 'income', groupMap)
   const before = (kind: EntryKind) => hasPrev ? new Map(categoryBreakdown(previous!, kind, groupMap).map(c => [c.key, c.amount])) : null
