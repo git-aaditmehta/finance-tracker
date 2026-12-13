@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest'
+import { buildActivity, buildInsights, categoryBreakdown, daysCovered, DEFAULT_FILTERS, facetCounts, filterEntries, groupStats, monthlySeries, NO_GROUP, previousRange, summarize, type Filters } from '../src/analytics'
+import type { Entry, ExpenseGroup } from '../src/model'
+
+const today = '2026-12-13'
+const goa: ExpenseGroup = { id: 'goa', title: 'Goa trip', category: 'Travel', createdAt: '2026-12-01T00:00:00Z', startDate: '2026-12-01', endDate: '2026-12-04', budget: 2000000 }
+const groups = new Map([[goa.id, goa]])
+const ctx = { groups, today }
+const e = (id: string, kind: Entry['kind'], category: string, amount: number, date: string, extra: Partial<Entry> = {}): Entry => ({ id, kind, title: id, category, amount, date, status: kind === 'income' ? 'received' : 'paid', ...extra })
+const entries: Entry[] = [
+  e('salary-oct', 'income', 'Salary', 8000000, '2026-10-01', { paymentMethod: 'Bank transfer' }),
+  e('rent-oct', 'expense', 'Home', 2500000, '2026-10-05', { paymentMethod: 'Bank transfer' }),
+  e('salary-nov', 'income', 'Salary', 8000000, '2026-11-01'),
+  e('food-nov', 'expense', 'Food', 600000, '2026-11-08', { paymentMethod: 'UPI' }),
+  e('salary-dec', 'income', 'Salary', 8000000, '2026-12-01'),
+  e('flight', 'expense', '', 1200000, '2026-12-01', { groupId: 'goa', paymentMethod: 'Card' }),
+  e('beach-dinner', 'expense', 'Food', 300000, '2026-12-02', { groupId: 'goa', paymentMethod: 'UPI' }),
+  e('unpaid-bill', 'expense', 'Bills', 99900, '2026-12-10', { status: 'unpaid' }),
+  e('freelance', 'income', 'Freelance', 1500000, '2026-12-11', { status: 'pending' })
+]
+const f = (patch: Partial<Filters>): Filters => ({ ...DEFAULT_FILTERS, ...patch })
+
+describe('filters', () => {
+  it('defaults to settled entries from the last 6 months', () => {
+    expect(filterEntries(entries, DEFAULT_FILTERS, ctx).map(x => x.id)).not.toContain('unpaid-bill')
+    expect(filterEntries(entries, DEFAULT_FILTERS, ctx)).toHaveLength(7)
+  })
+  it('combines month, type and category', () => {
+    const r = filterEntries(entries, f({ period: 'months', months: ['2026-12'], kinds: ['expense'], categories: ['expense:Food'] }), ctx)
+    expect(r.map(x => x.id)).toEqual(['beach-dinner'])
+  })
+  it('counts grouped items with no category under the group category', () => {
+    expect(filterEntries(entries, f({ categories: ['expense:Travel'] }), ctx).map(x => x.id)).toEqual(['flight'])
+  })
+  it('filters by group, payment method, amount range and search', () => {
+    expect(filterEntries(entries, f({ groups: ['goa'] }), ctx)).toHaveLength(2)
+    expect(filterEntries(entries, f({ groups: [NO_GROUP], kinds: ['expense'] }), ctx).map(x => x.id)).toEqual(['rent-oct', 'food-nov'])
+    expect(filterEntries(entries, f({ methods: ['UPI'] }), ctx).map(x => x.id)).toEqual(['food-nov', 'beach-dinner'])
+    expect(filterEntries(entries, f({ minAmount: '5000', maxAmount: '13000' }), ctx).map(x => x.id)).toEqual(['food-nov', 'flight'])
+    expect(filterEntries(entries, f({ search: 'goa' }), ctx)).toHaveLength(2)
+  })
+  it('includes open items when asked', () => {
+    expect(filterEntries(entries, f({ statuses: ['open'] }), ctx).map(x => x.id)).toEqual(['unpaid-bill', 'freelance'])
+  })
+  it('counts each facet option given the other filters', () => {
+    const counts = facetCounts(entries, f({ kinds: ['expense'], period: 'all' }), ctx)
+    expect(counts.categories.get('expense:Food')).toBe(2)
+    expect(counts.categories.get('income:Salary')).toBeUndefined()
+    expect(counts.kinds.get('income')).toBe(3) // the type facet ignores its own selection
+    expect(counts.months.get('2026-12')).toBe(2)
+  })
+})
+
+describe('aggregates', () => {
+  it('summarises income, spending, net and savings rate', () => {
+    const s = summarize(filterEntries(entries, f({ period: 'this-month' }), ctx))
+    expect(s).toMatchObject({ income: 8000000, expense: 1500000, net: 6500000, count: 3 })
+    expect(s.savingsRate).toBeCloseTo(0.8125)
+  })
+  it('builds a gap-free monthly series that stops at the current month', () => {
+    const series = monthlySeries(filterEntries(entries, f({ period: 'last-3' }), ctx), f({ period: 'last-3' }), today)
+    expect(series.map(m => [m.month, m.income, m.expense])).toEqual([['2026-10', 8000000, 2500000], ['2026-11', 8000000, 600000], ['2026-12', 8000000, 1500000]])
+    expect(monthlySeries([], f({ period: 'this-year' }), today)).toHaveLength(12)
+  })
+  it('breaks categories down by share', () => {
+    const cats = categoryBreakdown(filterEntries(entries, f({ period: 'this-month' }), ctx), 'expense', groups)
+    expect(cats.map(c => [c.name, c.amount])).toEqual([['Travel', 1200000], ['Food', 300000]])
+    expect(cats[0].share).toBeCloseTo(0.8)
+  })
+  it('compares this month with the same days of last month', () => {
+    expect(previousRange(f({ period: 'this-month' }), today)).toMatchObject({ from: '2026-11-01', to: '2026-11-13' })
+    expect(previousRange(f({ period: 'last-3' }), today)).toMatchObject({ from: '2026-07-01', to: '2026-09-30' })
+    expect(previousRange(f({ period: 'custom', from: '2026-12-01', to: '2026-12-10' }), today)).toMatchObject({ from: '2026-11-21', to: '2026-11-30' })
+    expect(previousRange(f({ period: 'all' }), today)).toBeNull()
+    expect(previousRange(f({ period: 'this-month' }), '2026-03-31')).toMatchObject({ to: '2026-02-28' })
+  })
+  it('counts days covered up to today for daily averages', () => {
+    expect(daysCovered(f({ period: 'this-month' }), [], today)).toBe(13)
+    expect(daysCovered(f({ period: 'months', months: ['2026-11', '2026-12'] }), [], today)).toBe(43)
+  })
+  it('writes plain-language observations', () => {
+    const cur = filterEntries(entries, f({ period: 'this-month' }), ctx)
+    const prev = filterEntries(entries, f({ period: 'months', months: ['2026-11'] }), ctx)
+    const text = buildInsights(cur, prev, 'November', 13, groups, n => `₹${n / 100}`).map(i => i.text).join(' | ')
+    expect(text).toContain('You kept 81%')
+    expect(text).toContain('Travel is your biggest expense')
+    expect(text).toContain('Spending is up 150%')
+  })
+})
+
+describe('activity list and group stats', () => {
+  it('shows a group as one line carrying its total', () => {
+    const items = buildActivity(entries, [goa])
+    const group = items.find(i => i.type === 'group')
+    expect(group).toMatchObject({ type: 'group', total: 1500000, date: '2026-12-02' })
+    expect(items.filter(i => i.type === 'entry').map(i => i.type === 'entry' && i.entry.id)).not.toContain('flight')
+  })
+  it('works out budget use, days and spend per day', () => {
+    const stats = groupStats(goa, entries.filter(x => x.groupId === 'goa'), groups, today)
+    expect(stats).toMatchObject({ total: 1500000, count: 2, days: 4, perDay: 375000 })
+    expect(stats.byDay.map(([d]) => d)).toEqual(['2026-12-02', '2026-12-01'])
+  })
+})

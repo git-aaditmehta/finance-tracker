@@ -14,7 +14,7 @@ const sampleBackup = (): FinanceBackup => ({
   assets: [{ id: 'asset-1', name: 'receipt.png', mimeType: 'image/png', data: btoa('receipt-data') }]
 })
 
-afterEach(async () => { await db.transaction('rw', [db.entries, db.salaries, db.bills, db.goals, db.categories, db.settings, db.assets], async () => { await Promise.all([db.entries.clear(), db.salaries.clear(), db.bills.clear(), db.goals.clear(), db.categories.clear(), db.settings.clear(), db.assets.clear()]) }) })
+afterEach(async () => { await clearLocalData() })
 
 describe('local data controls', () => {
   it('saves one valid recurring salary and keeps the existing one if input is invalid', async () => {
@@ -33,7 +33,7 @@ describe('local data controls', () => {
 })
 
 describe('versioned backup and restore', () => {
-  it('round-trips every store, including settings and asset bytes', async () => {
+  it('restores a version 2 backup and re-exports it as version 3 with every store intact', async () => {
     const backup = sampleBackup()
     await restoreBackup(backup)
     const exported = await exportBackup()
@@ -42,7 +42,8 @@ describe('versioned backup and restore', () => {
     expect(exported.bills).toEqual(backup.bills)
     expect(exported.goals).toEqual(backup.goals)
     expect(exported.categories).toEqual(backup.categories)
-    expect(exported.version).toBe(2)
+    expect(exported.version).toBe(3)
+    expect(exported.groups).toEqual([])
     expect(exported.settings).toEqual(backup.settings)
     expect(exported.assets).toEqual(backup.assets)
   })

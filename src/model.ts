@@ -1,19 +1,70 @@
 export type EntryKind = 'income' | 'expense'
 export type EntryStatus = 'received' | 'pending' | 'paid' | 'unpaid'
 export type GoalKind = 'goal' | 'luxury'
-export interface Entry { id: string; kind: EntryKind; title: string; category: string; amount: number; date: string; status: EntryStatus; note?: string }
+/** Any label you like; the defaults below can be renamed, removed or added to. */
+export type PaymentMethod = string
+export const DEFAULT_PAYMENT_METHODS: PaymentMethod[] = ['UPI', 'Card', 'Cash', 'Bank transfer']
+
+export interface Entry {
+  id: string
+  kind: EntryKind
+  title: string
+  category: string
+  amount: number
+  date: string
+  status: EntryStatus
+  note?: string
+  /** Set when this entry belongs to an expense group (e.g. "Goa trip"). */
+  groupId?: string
+  paymentMethod?: PaymentMethod
+}
+/** A named bundle of expenses that shows up as one line in the activity list. */
+export interface ExpenseGroup {
+  id: string
+  title: string
+  /** Category used for items added without one of their own. */
+  category: string
+  startDate?: string
+  endDate?: string
+  /** Optional spending limit in paise. */
+  budget?: number
+  note?: string
+  closed?: boolean
+  createdAt: string
+}
 export interface Category { id: string; kind: EntryKind; name: string }
 export interface Salary { id: string; title: string; amount: number; day: number; active: boolean; lastReceived?: string }
 export interface Bill { id: string; title: string; amount: number; dueDay: number; cadence: 'monthly' | 'yearly'; category: string; active: boolean }
 export interface Goal { id: string; title: string; target: number; saved: number; kind: GoalKind; targetDate?: string; color?: string }
-export interface Settings { currency: string; locale: string; openingCash: number; luxuryMultiplier: number; investmentValue: number }
+export interface Settings {
+  currency: string; locale: string; openingCash: number; luxuryMultiplier: number; investmentValue: number
+  /** Built-in categories you have hidden or renamed, as `${kind}:${name}`. */
+  hiddenCategories?: string[]
+  /** Your payment methods, in display order. Missing means the defaults. */
+  paymentMethods?: string[]
+}
 export interface Asset { id: string; name: string; mimeType: string; data: Blob }
 export interface BackupAsset { id: string; name: string; mimeType: string; data: string }
-export interface FinanceBackup { format: 'stillwell-backup'; version: 1 | 2; exportedAt: string; entries: Entry[]; salaries: Salary[]; bills: Bill[]; goals: Goal[]; categories?: Category[]; settings: Settings; assets: BackupAsset[] }
+export interface FinanceBackup { format: 'stillwell-backup'; version: 1 | 2 | 3; exportedAt: string; entries: Entry[]; salaries: Salary[]; bills: Bill[]; goals: Goal[]; categories?: Category[]; groups?: ExpenseGroup[]; settings: Settings; assets: BackupAsset[] }
+
 export const DEFAULT_SETTINGS: Settings = { currency: 'INR', locale: 'en-IN', openingCash: 0, luxuryMultiplier: 10, investmentValue: 0 }
+export const DEFAULT_CATEGORIES: Record<EntryKind, string[]> = {
+  income: ['Salary', 'Freelance', 'Interest', 'Refund', 'Other'],
+  expense: ['Food', 'Home', 'Transport', 'Travel', 'Stay', 'Shopping', 'Health', 'Bills', 'Fun', 'Other']
+}
+export const UNCATEGORISED = 'Uncategorised'
+export const paymentMethodsOf = (settings: Settings) => settings.paymentMethods ?? DEFAULT_PAYMENT_METHODS
+/** Categories offered when adding an entry: visible built-ins, then yours, then "Other". */
+export function visibleCategories(kind: EntryKind, custom: Category[], hidden: string[] = []) {
+  const names = [...DEFAULT_CATEGORIES[kind].filter(n => n !== 'Other' && !hidden.includes(`${kind}:${n}`)), ...custom.filter(c => c.kind === kind).map(c => c.name)]
+  return names.filter((n, i) => names.findIndex(m => m.toLowerCase() === n.toLowerCase()) === i)
+}
+
 export const money = (paise: number, currency = 'INR', locale = 'en-IN') => new Intl.NumberFormat(locale, { style: 'currency', currency, maximumFractionDigits: 0 }).format((paise || 0) / 100)
 export const rupeesToPaise = (rupees: number) => Math.round(rupees * 100)
 export const paiseToRupees = (paise: number) => paise / 100
+export const isSettled = (entry: Entry) => entry.status === 'received' || entry.status === 'paid'
+
 export function calculateSnapshot(entries: Entry[], openingCash: number, investmentValue: number) {
   const receivedIncome = entries.filter(e => e.kind === 'income' && e.status === 'received').reduce((n, e) => n + e.amount, 0)
   const paidExpenses = entries.filter(e => e.kind === 'expense' && e.status === 'paid').reduce((n, e) => n + e.amount, 0)
@@ -25,18 +76,26 @@ export function settleEntry(entry: Entry, settledOn: string): Entry {
   if (entry.kind === 'expense' && entry.status === 'unpaid') return { ...entry, status: 'paid', date: settledOn }
   throw new Error('Only pending income or unpaid expenses can be settled.')
 }
-export function expenseBreakdown(entries: Entry[], month: string) {
+/** The category an entry counts under: its own, else its group's, else Uncategorised. */
+export function effectiveCategory(entry: Entry, groups?: Map<string, ExpenseGroup>) {
+  const own = entry.category.trim()
+  if (own) return own
+  const group = entry.groupId ? groups?.get(entry.groupId) : undefined
+  return group?.category.trim() || UNCATEGORISED
+}
+export function expenseBreakdown(entries: Entry[], month: string, groups?: Map<string, ExpenseGroup>) {
   const totals = new Map<string, number>()
   for (const entry of entries) {
     if (entry.kind !== 'expense' || entry.status !== 'paid' || !entry.date.startsWith(month)) continue
-    const category = entry.category.trim() || 'Uncategorised'
+    const category = effectiveCategory(entry, groups)
     totals.set(category, (totals.get(category) ?? 0) + entry.amount)
   }
   return [...totals].map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount)
 }
-export function categoryForEntry(selected: string, otherLabel: string) { return selected === 'Other' ? otherLabel.trim() : selected }
+/** "Other" with a typed label becomes that label; "Other" left blank stays "Other". */
+export function categoryForEntry(selected: string, otherLabel: string) { return selected === 'Other' ? (otherLabel.trim() || 'Other') : selected }
 export function cashHistory(entries: Entry[], openingCash: number) {
-  const settled = entries.filter(e => (e.kind === 'income' && e.status === 'received') || (e.kind === 'expense' && e.status === 'paid'))
+  const settled = entries.filter(isSettled)
   const byDate = new Map<string, number>()
   for (const entry of settled) byDate.set(entry.date, (byDate.get(entry.date) ?? 0) + (entry.kind === 'income' ? entry.amount : -entry.amount))
   let balance = openingCash
@@ -58,18 +117,40 @@ export function allocateGoal(goals: Goal[], goalId: string, amount: number, avai
   return goals.map(g => g.id === goalId ? { ...g, saved: g.saved + amount } : g)
 }
 export function scaledProgress(saved: number, benchmark: number) { return benchmark > 0 ? Math.min(100, Math.max(0, saved / benchmark * 100)) : 0 }
+
+/** Checks every editable field of an entry before it is saved. */
+export function validateEntry(entry: Entry, groups: ExpenseGroup[]): Entry {
+  if (!entry.title.trim()) throw new Error('Give this entry a name.')
+  if (!Number.isSafeInteger(entry.amount) || entry.amount <= 0) throw new Error('Enter an amount greater than zero.')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) throw new Error('Pick a date.')
+  const statuses = entry.kind === 'income' ? ['received', 'pending'] : ['paid', 'unpaid']
+  if (!statuses.includes(entry.status)) throw new Error('Pick a status that matches the entry type.')
+  if (entry.groupId && entry.kind !== 'expense') throw new Error('Only expenses can belong to a group.')
+  if (entry.groupId && !groups.some(g => g.id === entry.groupId)) throw new Error('That group no longer exists.')
+  const clean: Entry = { id: entry.id, kind: entry.kind, title: entry.title.trim(), category: entry.category.trim(), amount: entry.amount, date: entry.date, status: entry.status }
+  if (entry.note?.trim()) clean.note = entry.note.trim()
+  if (entry.groupId) clean.groupId = entry.groupId
+  if (entry.paymentMethod?.trim()) clean.paymentMethod = entry.paymentMethod.trim()
+  return clean
+}
+
 export function validateBackup(value: unknown): FinanceBackup {
   if (!value || typeof value !== 'object') throw new Error('This file is not a Stillwell backup.')
   const b = value as Partial<FinanceBackup>
-  if (b.format !== 'stillwell-backup' || (b.version !== 1 && b.version !== 2)) throw new Error('This backup format or version is not supported.')
+  if (b.format !== 'stillwell-backup' || (b.version !== 1 && b.version !== 2 && b.version !== 3)) throw new Error('This backup format or version is not supported.')
   for (const key of ['entries', 'salaries', 'bills', 'goals', 'assets'] as const) if (!Array.isArray(b[key])) throw new Error(`Backup is missing ${key}.`)
   if (!b.settings || typeof b.settings !== 'object') throw new Error('Backup is missing settings.')
   const settings = b.settings as Partial<Settings>
   if (typeof settings.currency !== 'string' || typeof settings.locale !== 'string' || !Number.isSafeInteger(settings.openingCash) || settings.openingCash! < 0 || !Number.isFinite(settings.luxuryMultiplier) || settings.luxuryMultiplier! < 1 || settings.luxuryMultiplier! > 100 || !Number.isSafeInteger(settings.investmentValue) || settings.investmentValue! < 0) throw new Error('Backup settings are incomplete or invalid.')
+  const isStringList = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(x => typeof x === 'string'))
+  if (!isStringList(settings.hiddenCategories) || !isStringList(settings.paymentMethods)) throw new Error('Backup settings are incomplete or invalid.')
   const arrays = b as Partial<FinanceBackup>
-  if (b.version === 2 && !Array.isArray(arrays.categories)) throw new Error('Backup is missing categories.')
+  if (b.version !== 1 && !Array.isArray(arrays.categories)) throw new Error('Backup is missing categories.')
+  if (b.version === 3 && !Array.isArray(arrays.groups)) throw new Error('Backup is missing groups.')
   if (arrays.categories?.some(item => !item || typeof item.id !== 'string' || typeof item.name !== 'string' || !item.name.trim() || !['income', 'expense'].includes(item.kind))) throw new Error('Backup contains an invalid category.')
-  if (arrays.entries!.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !Number.isSafeInteger(item.amount) || item.amount < 0 || !['income', 'expense'].includes(item.kind) || !['received', 'pending', 'paid', 'unpaid'].includes(item.status))) throw new Error('Backup contains an invalid activity entry.')
+  if (arrays.groups?.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !item.title.trim() || typeof item.category !== 'string' || (item.budget !== undefined && (!Number.isSafeInteger(item.budget) || item.budget < 0)))) throw new Error('Backup contains an invalid group.')
+  const groupIds = new Set((arrays.groups ?? []).map(g => g.id))
+  if (arrays.entries!.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !Number.isSafeInteger(item.amount) || item.amount < 0 || !['income', 'expense'].includes(item.kind) || !['received', 'pending', 'paid', 'unpaid'].includes(item.status) || (item.groupId !== undefined && !groupIds.has(item.groupId)))) throw new Error('Backup contains an invalid activity entry.')
   if (arrays.goals!.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !Number.isSafeInteger(item.target) || !Number.isSafeInteger(item.saved) || item.target < 0 || item.saved < 0 || item.saved > item.target)) throw new Error('Backup contains an invalid goal.')
   if (arrays.assets!.some(item => !item || typeof item.id !== 'string' || typeof item.name !== 'string' || typeof item.mimeType !== 'string' || typeof item.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.data))) throw new Error('Backup contains an invalid stored asset.')
   return b as FinanceBackup
