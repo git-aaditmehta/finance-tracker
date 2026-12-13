@@ -4,6 +4,7 @@ import { addPaymentMethod, clearLocalData, db, deleteEntry, deleteGroup, exportB
 import { calculateSnapshot, DEFAULT_SETTINGS, effectiveCategory, money, paymentMethodsOf, settleEntry, visibleCategories, type Bill, type Category, type Entry, type EntryKind, type ExpenseGroup, type Goal, type Salary, type Settings } from './model'
 import { DEFAULT_FILTERS, type Filters } from './analytics'
 import { FmtContext, newId, Sheet, todayISO } from './ui'
+import { updateApp } from './pwa'
 import { EntryForm } from './components/EntryForm'
 import { GroupForm, GroupView } from './components/Groups'
 import { Insights } from './components/Insights'
@@ -86,7 +87,7 @@ export default function App() {
   async function saveSettings(patch: Partial<Settings>) { setSettings(await updateSettings(patch)) }
   async function downloadBackup() { const backup = await exportBackup(); const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `stillwell-backup-${todayISO()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setNotice('Backup downloaded.') }
   async function uploadBackup(file?: File) { if (!file) return; try { await restoreBackup(JSON.parse(await file.text())); await refresh(); setSheet(null); setNotice('Backup restored.') } catch (e) { setNotice(e instanceof Error ? e.message : 'Could not restore this backup.') } }
-  async function refreshApp() { try { await (await navigator.serviceWorker?.getRegistration())?.update() } catch { /* offline: a reload still refreshes */ } window.location.reload() }
+  async function refreshApp() { setNotice('Checking for a new version…'); await updateApp() }
   function explore(patch: Partial<Filters>) { setFilters({ ...DEFAULT_FILTERS, ...patch }); go('Insights') }
   const addEntry = (preset?: Partial<Entry>) => setSheet({ type: 'entry', preset })
 
