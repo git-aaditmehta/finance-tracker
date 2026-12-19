@@ -1,3 +1,5 @@
+import { cleanUnits, isValidNav, type MutualFund } from './funds'
+
 export type EntryKind = 'income' | 'expense'
 export type EntryStatus = 'received' | 'pending' | 'paid' | 'unpaid'
 export type GoalKind = 'goal' | 'luxury'
@@ -45,7 +47,7 @@ export interface Settings {
 }
 export interface Asset { id: string; name: string; mimeType: string; data: Blob }
 export interface BackupAsset { id: string; name: string; mimeType: string; data: string }
-export interface FinanceBackup { format: 'stillwell-backup'; version: 1 | 2 | 3; exportedAt: string; entries: Entry[]; salaries: Salary[]; bills: Bill[]; goals: Goal[]; categories?: Category[]; groups?: ExpenseGroup[]; settings: Settings; assets: BackupAsset[] }
+export interface FinanceBackup { format: 'stillwell-backup'; version: 1 | 2 | 3 | 4; exportedAt: string; entries: Entry[]; salaries: Salary[]; bills: Bill[]; goals: Goal[]; categories?: Category[]; groups?: ExpenseGroup[]; funds?: MutualFund[]; settings: Settings; assets: BackupAsset[] }
 
 export const DEFAULT_SETTINGS: Settings = { currency: 'INR', locale: 'en-IN', openingCash: 0, luxuryMultiplier: 10, investmentValue: 0 }
 export const DEFAULT_CATEGORIES: Record<EntryKind, string[]> = {
@@ -70,11 +72,16 @@ export const rupeesToPaise = (rupees: number) => Math.round(rupees * 100)
 export const paiseToRupees = (paise: number) => paise / 100
 export const isSettled = (entry: Entry) => entry.status === 'received' || entry.status === 'paid'
 
-export function calculateSnapshot(entries: Entry[], openingCash: number, investmentValue: number) {
+/**
+ * Cash, investments and net worth. `otherInvestments` is the value you type in yourself;
+ * `fundsValue` is your mutual funds at their latest NAV. Investments = both.
+ */
+export function calculateSnapshot(entries: Entry[], openingCash: number, otherInvestments: number, fundsValue = 0) {
+  const investmentValue = otherInvestments + fundsValue
   const receivedIncome = entries.filter(e => e.kind === 'income' && e.status === 'received').reduce((n, e) => n + e.amount, 0)
   const paidExpenses = entries.filter(e => e.kind === 'expense' && e.status === 'paid').reduce((n, e) => n + e.amount, 0)
   const availableCash = openingCash + receivedIncome - paidExpenses
-  return { receivedIncome, paidExpenses, availableCash, investmentValue, netWorth: availableCash + investmentValue }
+  return { receivedIncome, paidExpenses, availableCash, otherInvestments, fundsValue, investmentValue, netWorth: availableCash + investmentValue }
 }
 export function settleEntry(entry: Entry, settledOn: string): Entry {
   if (entry.kind === 'income' && entry.status === 'pending') return { ...entry, status: 'received', date: settledOn }
@@ -139,10 +146,21 @@ export function validateEntry(entry: Entry, groups: ExpenseGroup[]): Entry {
   return clean
 }
 
+/** A stored mutual fund with exact units, a real NAV and dates. */
+export function validFund(f: unknown): f is MutualFund {
+  if (!f || typeof f !== 'object') return false
+  const x = f as Partial<MutualFund>, date = /^\d{4}-\d{2}-\d{2}$/
+  return typeof x.id === 'string' && Number.isSafeInteger(x.schemeCode) && x.schemeCode! > 0 && typeof x.name === 'string' && !!x.name.trim()
+    && typeof x.units === 'string' && cleanUnits(x.units) === x.units && isValidNav(x.nav) && typeof x.navDate === 'string' && date.test(x.navDate)
+    && (x.invested === undefined || (Number.isSafeInteger(x.invested) && x.invested >= 0))
+    && (x.prevNav === undefined || isValidNav(x.prevNav)) && (x.prevNavDate === undefined || (typeof x.prevNavDate === 'string' && date.test(x.prevNavDate)))
+    && typeof x.createdAt === 'string'
+}
+
 export function validateBackup(value: unknown): FinanceBackup {
   if (!value || typeof value !== 'object') throw new Error('This file is not a Stillwell backup.')
   const b = value as Partial<FinanceBackup>
-  if (b.format !== 'stillwell-backup' || (b.version !== 1 && b.version !== 2 && b.version !== 3)) throw new Error('This backup format or version is not supported.')
+  if (b.format !== 'stillwell-backup' || (b.version !== 1 && b.version !== 2 && b.version !== 3 && b.version !== 4)) throw new Error('This backup format or version is not supported.')
   for (const key of ['entries', 'salaries', 'bills', 'goals', 'assets'] as const) if (!Array.isArray(b[key])) throw new Error(`Backup is missing ${key}.`)
   if (!b.settings || typeof b.settings !== 'object') throw new Error('Backup is missing settings.')
   const settings = b.settings as Partial<Settings>
@@ -151,7 +169,9 @@ export function validateBackup(value: unknown): FinanceBackup {
   if (!isStringList(settings.hiddenCategories) || !isStringList(settings.paymentMethods)) throw new Error('Backup settings are incomplete or invalid.')
   const arrays = b as Partial<FinanceBackup>
   if (b.version !== 1 && !Array.isArray(arrays.categories)) throw new Error('Backup is missing categories.')
-  if (b.version === 3 && !Array.isArray(arrays.groups)) throw new Error('Backup is missing groups.')
+  if ((b.version === 3 || b.version === 4) && !Array.isArray(arrays.groups)) throw new Error('Backup is missing groups.')
+  if (b.version === 4 && !Array.isArray(arrays.funds)) throw new Error('Backup is missing mutual funds.')
+  if (arrays.funds?.some(f => !validFund(f))) throw new Error('Backup contains an invalid mutual fund.')
   if (arrays.categories?.some(item => !item || typeof item.id !== 'string' || typeof item.name !== 'string' || !item.name.trim() || !['income', 'expense'].includes(item.kind))) throw new Error('Backup contains an invalid category.')
   if (arrays.groups?.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !item.title.trim() || typeof item.category !== 'string' || (item.budget !== undefined && (!Number.isSafeInteger(item.budget) || item.budget < 0)))) throw new Error('Backup contains an invalid group.')
   const groupIds = new Set((arrays.groups ?? []).map(g => g.id))

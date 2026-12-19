@@ -5,9 +5,9 @@ import { Chip, newId, Segmented, Sheet, todayISO, useFmt } from '../ui'
 
 const parse = (v: string) => Number(v.replace(/,/g, ''))
 
-function SubmitFoot({ form, label }: { form: string; label: string }) { return <button type="submit" form={form} className="btn primary grow"><Check size={17} />{label}</button> }
-function Err({ text }: { text: string }) { return text ? <p className="form-error" role="alert">{text}</p> : null }
-function AmountInput({ value, onChange, label = 'Amount', autoFocus, placeholder = '0' }: { value: string; onChange: (v: string) => void; label?: string; autoFocus?: boolean; placeholder?: string }) {
+export function SubmitFoot({ form, label }: { form: string; label: string }) { return <button type="submit" form={form} className="btn primary grow"><Check size={17} />{label}</button> }
+export function Err({ text }: { text: string }) { return text ? <p className="form-error" role="alert">{text}</p> : null }
+export function AmountInput({ value, onChange, label = 'Amount', autoFocus, placeholder = '0' }: { value: string; onChange: (v: string) => void; label?: string; autoFocus?: boolean; placeholder?: string }) {
   return <label><span className="label">{label}</span><span className="amount-box small"><span aria-hidden>₹</span><input autoFocus={autoFocus} inputMode="decimal" value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} aria-label={`${label} in rupees`} /></span></label>
 }
 
@@ -101,9 +101,9 @@ export function SalaryForm({ initial, onSave, onRemove, onClose }: { initial?: S
 
 export function InvestmentForm({ value, onSave, onClose }: { value: number; onSave: (paise: number) => Promise<void>; onClose: () => void }) {
   const [amount, setAmount] = useState(value ? String(value / 100) : ''), [err, setErr] = useState('')
-  async function submit(e: FormEvent) { e.preventDefault(); const n = parse(amount); if (amount.trim() === '' || !Number.isFinite(n) || n < 0) { setErr('Enter the current total value.'); return } await onSave(rupeesToPaise(n)) }
-  return <Sheet title="Update investments" onClose={onClose} footer={<SubmitFoot form="inv-form" label="Save value" />}>
-    <form id="inv-form" className="form" onSubmit={submit} noValidate><AmountInput autoFocus label="Current total value" value={amount} onChange={setAmount} /><p className="hint">Enter the total your investment app shows. It is kept separate from your cash.</p><Err text={err} /></form>
+  async function submit(e: FormEvent) { e.preventDefault(); const n = parse(amount); if (amount.trim() === '' || !Number.isFinite(n) || n < 0 || !/^\d+(\.\d{1,2})?$/.test(amount.replace(/[,\s]/g, ''))) { setErr('Enter the current total value, or 0.'); return } await onSave(rupeesToPaise(n)) }
+  return <Sheet title="Other investments" onClose={onClose} footer={<SubmitFoot form="inv-form" label="Save value" />}>
+    <form id="inv-form" className="form" onSubmit={submit} noValidate><AmountInput autoFocus label="Current total value" value={amount} onChange={setAmount} /><p className="hint">FDs, stocks, gold or anything else, as one total. Leave out your mutual funds; they’re tracked separately and added for you. Use 0 if you have nothing else.</p><Err text={err} /></form>
   </Sheet>
 }
 

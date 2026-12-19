@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie'
 import type { Asset, Bill, Category, Entry, ExpenseGroup, FinanceBackup, Goal, Salary, Settings } from './model'
-import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS, paymentMethodsOf, validateBackup, validateEntry, type EntryKind } from './model'
+import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS, paymentMethodsOf, validateBackup, validateEntry, validFund, type EntryKind } from './model'
+import { cleanUnits, type MutualFund } from './funds'
 
 class FinanceDatabase extends Dexie {
   entries!: Table<Entry, string>
@@ -11,15 +12,19 @@ class FinanceDatabase extends Dexie {
   groups!: Table<ExpenseGroup, string>
   settings!: Table<Settings & { id: string }, string>
   assets!: Table<Asset, string>
+  funds!: Table<MutualFund, string>
+  /** Downloaded public data (the AMFI fund list). Not part of backups. */
+  cache!: Table<{ key: string; text: string; fetchedAt: number }, string>
   constructor() {
     super('stillwell-finance')
     this.version(1).stores({ entries: 'id, kind, date, status', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', settings: 'id', assets: 'id' })
     this.version(2).stores({ entries: 'id, kind, date, status', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', settings: 'id', assets: 'id' })
     this.version(3).stores({ entries: 'id, kind, date, status, groupId', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', groups: 'id, closed', settings: 'id', assets: 'id' })
+    this.version(4).stores({ entries: 'id, kind, date, status, groupId', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', groups: 'id, closed', settings: 'id', assets: 'id', funds: 'id, schemeCode', cache: 'key' })
   }
 }
 export const db = new FinanceDatabase()
-const allStores = () => [db.entries, db.salaries, db.bills, db.goals, db.categories, db.groups, db.settings, db.assets]
+const allStores = () => [db.entries, db.salaries, db.bills, db.goals, db.categories, db.groups, db.funds, db.settings, db.assets]
 
 /** Settings without the storage key, dropping list fields that were never set. */
 export function settingsOnly(s: Settings & { id?: string }): Settings {
@@ -37,19 +42,35 @@ export async function getSettings() { return await db.settings.get('main') ?? { 
 async function blobToBase64(blob: Blob) { const bytes = new Uint8Array(await blob.arrayBuffer()); let binary = ''; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(binary) }
 
 export async function exportBackup(): Promise<FinanceBackup> {
-  const [entries, salaries, bills, goals, categories, groups, settings, assets] = await Promise.all([db.entries.toArray(), db.salaries.toArray(), db.bills.toArray(), db.goals.toArray(), db.categories.toArray(), db.groups.toArray(), getSettings(), db.assets.toArray()])
+  const [entries, salaries, bills, goals, categories, groups, funds, settings, assets] = await Promise.all([db.entries.toArray(), db.salaries.toArray(), db.bills.toArray(), db.goals.toArray(), db.categories.toArray(), db.groups.toArray(), db.funds.toArray(), getSettings(), db.assets.toArray()])
   const packedAssets = await Promise.all(assets.map(async asset => ({ id: asset.id, name: asset.name, mimeType: asset.mimeType, data: await blobToBase64(asset.data) })))
-  return { format: 'stillwell-backup', version: 3, exportedAt: new Date().toISOString(), entries, salaries, bills, goals, categories, groups, settings: settingsOnly(settings), assets: packedAssets }
+  return { format: 'stillwell-backup', version: 4, exportedAt: new Date().toISOString(), entries, salaries, bills, goals, categories, groups, funds, settings: settingsOnly(settings), assets: packedAssets }
 }
 export async function restoreBackup(input: unknown) {
   const backup = validateBackup(input)
   const assets = backup.assets.map(asset => ({ ...asset, data: new Blob([Uint8Array.from(atob(asset.data), c => c.charCodeAt(0))], { type: asset.mimeType }) }))
   await db.transaction('rw', allStores(), async () => {
     await Promise.all(allStores().map(store => store.clear()))
-    await Promise.all([db.entries.bulkPut(backup.entries), db.salaries.bulkPut(backup.salaries), db.bills.bulkPut(backup.bills), db.goals.bulkPut(backup.goals), db.categories.bulkPut(backup.categories ?? []), db.groups.bulkPut(backup.groups ?? []), db.settings.put({ id: 'main', ...backup.settings }), db.assets.bulkPut(assets)])
+    await Promise.all([db.entries.bulkPut(backup.entries), db.salaries.bulkPut(backup.salaries), db.bills.bulkPut(backup.bills), db.goals.bulkPut(backup.goals), db.categories.bulkPut(backup.categories ?? []), db.groups.bulkPut(backup.groups ?? []), db.funds.bulkPut(backup.funds ?? []), db.settings.put({ id: 'main', ...backup.settings }), db.assets.bulkPut(assets)])
   })
 }
 export async function clearLocalData() { await db.transaction('rw', allStores(), async () => { await Promise.all(allStores().map(store => store.clear())) }) }
+
+/** Adds or replaces a mutual fund after checking units, invested amount and NAV. One entry per scheme. */
+export async function saveFund(fund: MutualFund) {
+  const units = cleanUnits(fund.units)
+  if (!units) throw new Error('Enter the units you hold, e.g. 1234.567 (up to 4 decimals).')
+  if (fund.invested !== undefined && (!Number.isSafeInteger(fund.invested) || fund.invested < 0)) throw new Error('Enter a valid amount invested, or leave it empty.')
+  const clean: MutualFund = { ...fund, units }
+  if (clean.invested === undefined) delete clean.invested
+  if (!validFund(clean)) throw new Error('This fund is missing its price. Refresh and try again.')
+  await db.transaction('rw', db.funds, async () => {
+    const twin = await db.funds.where('schemeCode').equals(fund.schemeCode).first()
+    if (twin && twin.id !== fund.id) throw new Error('You’ve already added this fund. Edit it instead.')
+    await db.funds.put(clean)
+  })
+}
+export async function deleteFund(id: string) { await db.funds.delete(id) }
 
 export async function saveMonthlySalary(salary: Salary) {
   if (!salary.id || !salary.title.trim() || !Number.isSafeInteger(salary.amount) || salary.amount <= 0 || !Number.isInteger(salary.day) || salary.day < 1 || salary.day > 31) throw new Error('Enter a salary amount and a valid day of the month.')

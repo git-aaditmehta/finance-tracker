@@ -58,7 +58,7 @@ export function Overview(p: Props) {
         <span className="nw-label">Net worth</span>
         <strong className="nw-amount">{fmt(p.snapshot.netWorth)}</strong>
         <div className="nw-split"><div><span>Cash</span><b>{fmt(p.snapshot.availableCash)}</b></div><div><span>Investments</span><b>{fmt(p.snapshot.investmentValue)}</b></div></div>
-        <button className="nw-link" onClick={() => p.onGo('Investments')}>Update investments<ArrowRight size={15} /></button>
+        <button className="nw-link" onClick={() => p.onGo('Investments')}>See investments<ArrowRight size={15} /></button>
       </section>
 
       <section className="card month-card">

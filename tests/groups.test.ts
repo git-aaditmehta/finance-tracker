@@ -48,10 +48,10 @@ describe('expense groups', () => {
     await deleteGroup('goa', 'delete-entries')
     expect((await db.entries.toArray()).map(e => e.id)).toEqual(['solo'])
   })
-  it('round-trips groups through a version 3 backup', async () => {
+  it('round-trips groups through a version 4 backup', async () => {
     await saveGroup(goa); await saveEntry(item('a', 100))
     const backup = await exportBackup()
-    expect(backup.version).toBe(3)
+    expect(backup.version).toBe(4)
     await Promise.all([db.entries.clear(), db.groups.clear()])
     await restoreBackup(JSON.parse(JSON.stringify(backup)))
     expect(await db.groups.get('goa')).toEqual(goa)

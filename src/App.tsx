@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Activity, CalendarDays, Check, ChartPie, Eye, EyeOff, House, LayoutGrid, Plus, Settings2, ShieldCheck, Target, TrendingUp, X } from 'lucide-react'
-import { addPaymentMethod, clearLocalData, db, deleteEntry, deleteGroup, exportBackup, getSettings, movePaymentMethod, removeCategory, removePaymentMethod, renameCategory, renamePaymentMethod, restoreBackup, restoreCategory, saveEntry, saveGoal, saveGroup, saveMonthlySalary, updateSettings } from './db'
+import { addPaymentMethod, clearLocalData, db, deleteEntry, deleteFund, saveFund, deleteGroup, exportBackup, getSettings, movePaymentMethod, removeCategory, removePaymentMethod, renameCategory, renamePaymentMethod, restoreBackup, restoreCategory, saveEntry, saveGoal, saveGroup, saveMonthlySalary, updateSettings } from './db'
 import { calculateSnapshot, DEFAULT_SETTINGS, effectiveCategory, money, paymentMethodsOf, settleEntry, visibleCategories, type Bill, type Category, type Entry, type EntryKind, type ExpenseGroup, type Goal, type Salary, type Settings } from './model'
 import { DEFAULT_FILTERS, type Filters } from './analytics'
 import { FmtContext, newId, Sheet, todayISO } from './ui'
@@ -9,7 +9,10 @@ import { EntryForm } from './components/EntryForm'
 import { GroupForm, GroupView } from './components/Groups'
 import { Insights } from './components/Insights'
 import { Overview } from './components/Overview'
-import { ActivityPage, BillsPage, GoalsPage, InvestmentsPage } from './components/Pages'
+import { ActivityPage, BillsPage, GoalsPage } from './components/Pages'
+import { FundForm, InvestmentsPage } from './components/Funds'
+import { fundTotals, type MutualFund } from './funds'
+import { lastChecked, pricesDue, refreshFundPrices } from './navService'
 import { AllocateSheet, BillForm, Confirm, CustomiseSheet, GoalForm, InvestmentForm, SalaryForm, SettingsSheet, SettleSheet } from './components/Forms'
 
 type Page = 'Overview' | 'Activity' | 'Insights' | 'Goals' | 'Bills' | 'Investments'
@@ -17,7 +20,7 @@ type SheetState =
   | { type: 'entry'; initial?: Entry; preset?: Partial<Entry> }
   | { type: 'group'; initial?: ExpenseGroup }
   | { type: 'goal'; initial?: Goal } | { type: 'salary' } | { type: 'customise' } | { type: 'removeSalary' } | { type: 'investment' } | { type: 'settings' } | { type: 'more' } | { type: 'clear' }
-  | { type: 'bill'; initial?: Bill }
+  | { type: 'bill'; initial?: Bill } | { type: 'fund'; initial?: MutualFund }
   | { type: 'allocate'; goal: Goal } | { type: 'settle'; entry: Entry }
   | { type: 'deleteGoal'; goal: Goal } | { type: 'deleteBill'; bill: Bill }
 
@@ -35,6 +38,11 @@ export default function App() {
   const [bills, setBills] = useState<Bill[]>([])
   const [salaries, setSalaries] = useState<Salary[]>([])
   const [categories, setCategories] = useState<Category[]>([])
+  const [funds, setFunds] = useState<MutualFund[]>([])
+  const [loaded, setLoaded] = useState(false)
+  const [refreshingNav, setRefreshingNav] = useState(false)
+  const [checkedAt, setCheckedAt] = useState<number | null>(() => lastChecked())
+  const [priceNote, setPriceNote] = useState('')
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS)
   const [sheet, setSheet] = useState<SheetState | null>(null)
   const [openGroupId, setOpenGroupId] = useState<string | null>(null)
@@ -43,8 +51,8 @@ export default function App() {
   const [notice, setNotice] = useState('')
 
   const refresh = useCallback(async () => {
-    const [e, g, gl, b, s, c, st] = await Promise.all([db.entries.toArray(), db.groups.toArray(), db.goals.toArray(), db.bills.toArray(), db.salaries.toArray(), db.categories.toArray(), getSettings()])
-    setEntries(e.sort((a, b) => b.date.localeCompare(a.date))); setGroups(g); setGoals(gl); setBills(b); setSalaries(s); setCategories(c); setSettings(st)
+    const [e, g, gl, b, s, c, f, st] = await Promise.all([db.entries.toArray(), db.groups.toArray(), db.goals.toArray(), db.bills.toArray(), db.salaries.toArray(), db.categories.toArray(), db.funds.toArray(), getSettings()])
+    setEntries(e.sort((a, b) => b.date.localeCompare(a.date))); setGroups(g); setGoals(gl); setBills(b); setSalaries(s); setCategories(c); setFunds(f); setSettings(st); setLoaded(true)
   }, [])
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 3500); return () => clearTimeout(t) }, [notice])
@@ -52,7 +60,8 @@ export default function App() {
 
   const fmt = useCallback((n: number) => hidden ? '₹ ••••' : money(n, settings.currency, settings.locale), [hidden, settings.currency, settings.locale])
   const groupMap = useMemo(() => new Map(groups.map(g => [g.id, g])), [groups])
-  const snapshot = useMemo(() => calculateSnapshot(entries, settings.openingCash, settings.investmentValue || 0), [entries, settings])
+  const fundsValue = useMemo(() => fundTotals(funds).value, [funds])
+  const snapshot = useMemo(() => calculateSnapshot(entries, settings.openingCash, settings.investmentValue || 0, fundsValue), [entries, settings, fundsValue])
   const salary = salaries.find(s => s.active)
   const openGroup = openGroupId ? groupMap.get(openGroupId) : undefined
   const close = useCallback(() => setSheet(null), [])
@@ -87,6 +96,32 @@ export default function App() {
   async function saveSettings(patch: Partial<Settings>) { setSettings(await updateSettings(patch)) }
   async function downloadBackup() { const backup = await exportBackup(); const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = `stillwell-backup-${todayISO()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setNotice('Backup downloaded.') }
   async function uploadBackup(file?: File) { if (!file) return; try { await restoreBackup(JSON.parse(await file.text())); await refresh(); setSheet(null); setNotice('Backup restored.') } catch (e) { setNotice(e instanceof Error ? e.message : 'Could not restore this backup.') } }
+  /** Fetches today's NAVs. Quiet when automatic; reports problems when you tap refresh. */
+  const refreshPrices = useCallback(async (manual: boolean) => {
+    const list = await db.funds.toArray()
+    if (!list.length) return
+    setRefreshingNav(true)
+    try {
+      const r = await refreshFundPrices(list)
+      await refresh(); setCheckedAt(lastChecked())
+      const note = [r.offline ? 'Couldn’t reach AMFI; showing the last saved NAVs.' : '', r.notFound.length ? `No NAV found for ${r.notFound.join(', ')}.` : ''].filter(Boolean).join(' ')
+      setPriceNote(note)
+      if (manual) setNotice(r.offline ? 'Offline: showing the last saved NAVs.' : r.updated ? 'NAVs updated.' : 'NAVs are already up to date.')
+    } catch (e) {
+      setPriceNote('Couldn’t update NAVs. Showing the last saved values.')
+      if (manual) setNotice(e instanceof Error ? e.message : 'Couldn’t update NAVs.')
+    } finally { setRefreshingNav(false) }
+  }, [refresh])
+  useEffect(() => {
+    if (!loaded || !funds.length) return
+    if (pricesDue()) void refreshPrices(false)
+    const onShow = () => { if (document.visibilityState === 'visible' && pricesDue()) void refreshPrices(false) }
+    document.addEventListener('visibilitychange', onShow)
+    return () => document.removeEventListener('visibilitychange', onShow)
+  }, [loaded, funds.length, refreshPrices])
+  async function onSaveFund(fund: MutualFund, isNew: boolean) { await saveFund(fund); await refresh(); setSheet(null); setNotice(isNew ? 'Fund added.' : 'Fund updated.'); if (isNew && !fund.prevNav) void refreshPrices(false) }
+  async function onDeleteFund(id: string) { await deleteFund(id); await refresh(); setSheet(null); setNotice('Fund removed.') }
+
   async function refreshApp() { setNotice('Checking for a new version…'); await updateApp() }
   function explore(patch: Partial<Filters>) { setFilters({ ...DEFAULT_FILTERS, ...patch }); go('Insights') }
   const addEntry = (preset?: Partial<Entry>) => setSheet({ type: 'entry', preset })
@@ -123,7 +158,7 @@ export default function App() {
           {page === 'Insights' && <Insights entries={entries} groups={groups} groupMap={groupMap} methods={methods} filters={filters} setFilters={setFilters} today={todayISO()} onOpenEntry={e => setSheet({ type: 'entry', initial: e })} />}
           {page === 'Goals' && <GoalsPage goals={goals} onNew={() => setSheet({ type: 'goal' })} onAllocate={g => setSheet({ type: 'allocate', goal: g })} onEdit={g => setSheet({ type: 'goal', initial: g })} />}
           {page === 'Bills' && <BillsPage bills={bills} onNew={() => setSheet({ type: 'bill' })} onRecord={b => void recordBill(b)} onEdit={b => setSheet({ type: 'bill', initial: b })} onDelete={b => setSheet({ type: 'deleteBill', bill: b })} />}
-          {page === 'Investments' && <InvestmentsPage value={settings.investmentValue || 0} netWorth={snapshot.netWorth} onUpdate={() => setSheet({ type: 'investment' })} />}
+          {page === 'Investments' && <InvestmentsPage funds={funds} other={settings.investmentValue || 0} refreshing={refreshingNav} checkedAt={checkedAt} priceNote={priceNote} onRefresh={() => void refreshPrices(true)} onAddFund={() => setSheet({ type: 'fund' })} onEditFund={f => setSheet({ type: 'fund', initial: f })} onEditOther={() => setSheet({ type: 'investment' })} />}
         </div>
       </main>
 
@@ -139,7 +174,8 @@ export default function App() {
       {sheet?.type === 'goal' && <GoalForm initial={sheet.initial} multiplier={settings.luxuryMultiplier} unallocated={unallocated} onClose={close} onDelete={sheet.initial ? () => setSheet({ type: 'deleteGoal', goal: sheet.initial! }) : undefined} onSave={async (g, m) => { if (m) await saveSettings({ luxuryMultiplier: m }); await saveGoal(g); await refresh(); setSheet(null); setNotice(sheet.initial ? 'Goal updated.' : 'Goal created.') }} />}
       {sheet?.type === 'bill' && <BillForm initial={sheet.initial} categoryChoices={visibleCategories('expense', categories, hiddenCats)} onDelete={sheet.initial ? () => setSheet({ type: 'deleteBill', bill: sheet.initial! }) : undefined} onClose={close} onSave={async b => { await db.bills.put(b); await refresh(); setSheet(null); setNotice(sheet.initial ? 'Bill updated.' : 'Bill added.') }} />}
       {sheet?.type === 'salary' && <SalaryForm initial={salary} onRemove={() => setSheet({ type: 'removeSalary' })} onClose={close} onSave={async s => { await saveMonthlySalary(s); await refresh(); setSheet(null); setNotice('Salary saved.') }} />}
-      {sheet?.type === 'investment' && <InvestmentForm value={settings.investmentValue || 0} onClose={close} onSave={async v => { await saveSettings({ investmentValue: v }); setSheet(null); setNotice('Investment value updated.') }} />}
+      {sheet?.type === 'fund' && <FundForm initial={sheet.initial} held={funds} onClose={close} onSave={f => onSaveFund(f, !sheet.initial)} onDelete={onDeleteFund} />}
+      {sheet?.type === 'investment' && <InvestmentForm value={settings.investmentValue || 0} onClose={close} onSave={async v => { await saveSettings({ investmentValue: v }); setSheet(null); setNotice('Other investments updated.') }} />}
       {sheet?.type === 'settings' && <SettingsSheet settings={settings} onClose={close} onSave={async (o, m) => { await saveSettings({ openingCash: o, luxuryMultiplier: m }); setSheet(null); setNotice('Settings saved.') }} onExport={() => void downloadBackup()} onRestore={f => void uploadBackup(f)} onClear={() => setSheet({ type: 'clear' })} onRefresh={() => void refreshApp()} onCategories={() => setSheet({ type: 'customise' })} onSalary={() => setSheet({ type: 'salary' })} />}
       {sheet?.type === 'customise' && <CustomiseSheet categories={categories} hidden={hiddenCats} methods={methods} usage={usage} methodUsage={methodUsage} onClose={close}
         onAddCategory={(kind, name) => addCategory(kind, name)} onRenameCategory={(kind, from, to) => listChange(() => renameCategory(kind, from, to))} onRemoveCategory={(kind, name) => listChange(() => removeCategory(kind, name))} onRestoreCategory={(kind, name) => listChange(() => restoreCategory(kind, name))}

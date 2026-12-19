@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { CalendarDays, Check, FolderPlus, Gem, Pencil, Plus, Receipt, Search, Target, Trash2, TrendingUp } from 'lucide-react'
+import { CalendarDays, Check, FolderPlus, Gem, Pencil, Plus, Receipt, Search, Target, Trash2 } from 'lucide-react'
 import { buildActivity, monthLabel, monthOf, type ActivityItem } from '../analytics'
 import { effectiveCategory, goalProgress, isSettled, type Bill, type Entry, type ExpenseGroup, type Goal } from '../model'
 import { EmptyState, EntryRow, GroupRow, ordinal, Segmented, todayISO, useFmt } from '../ui'
@@ -78,13 +78,3 @@ export function BillsPage({ bills, onNew, onRecord, onEdit, onDelete }: { bills:
   </div>
 }
 
-export function InvestmentsPage({ value, netWorth, onUpdate }: { value: number; netWorth: number; onUpdate: () => void }) {
-  const fmt = useFmt()
-  return <section className="card invest">
-    <span className="row-icon in big"><TrendingUp size={20} /></span>
-    <span className="muted small">Total investment value</span>
-    <strong>{fmt(value)}</strong>
-    <p>One combined value for your investments, entered by you. It is added to your net worth of <b>{fmt(netWorth)}</b>. No account connection needed.</p>
-    <button className="btn primary" onClick={onUpdate}><Pencil size={16} />Update value</button>
-  </section>
-}

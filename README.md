@@ -16,7 +16,7 @@ Create an optimized installable PWA build with `npm run build`, then serve `dist
 - Amounts are stored as integer paise. Display values use Indian rupees.
 - Available cash starts at the opening cash amount, adds received income, and subtracts paid expenses.
 - Expected income and unpaid bills are visible in the activity log but do not change available cash.
-- Net worth is available cash plus the manually entered total investment valuation.
+- Net worth is available cash plus investments. Investments = your mutual funds at their latest NAV plus “Other investments”, a total you type in yourself (FDs, stocks, gold…).
 - Goal savings are allocations within available cash, not additional assets. Allocations cannot exceed unallocated cash or the goal target.
 - Yearly recurring costs are divided by 12 for the monthly commitment summary.
 
@@ -26,6 +26,14 @@ Create an optimized installable PWA build with `npm run build`, then serve `dist
 - **Edit anything**: tap any entry, in any list, to change any field or delete it. Bills are editable the same way.
 - **Expense groups**: make a group such as "Goa trip", then add each expense to it as it happens. The activity list shows the group as one line with its total. Open it to see budget left, spend per day, a category split and every item by day. Each item keeps its own category, so Goa dinners count under Food in your insights. Items added without a category count under the group's default category.
 - **Insights**: totals, averages and charts for any slice of your data. Filter by period (presets, specific months or a date range), type, category, group, payment method, amount and status, shop-style: each option shows how many entries it matches. Tap a month bar or a category to filter by it.
+
+## Mutual funds
+
+Investments → **Add fund**: search by name or initials (“ppfc” finds Parag Parikh Flexi Cap, “hdfc mc” finds HDFC Mid Cap; one-letter typos and scheme codes work too), then enter units and the amount invested exactly as Dhan shows them. After a SIP or new purchase, edit the fund and copy the new figures.
+
+- Value = units × NAV, computed exactly to the paisa. Gain = value − amount invested, only for funds where you entered it. Latest day = units × (latest NAV − previous NAV).
+- NAVs come from AMFI’s official daily file (published each evening), fetched by the small server function `api/nav.ts` because AMFI doesn’t allow calls straight from a web page. If AMFI is down it falls back to mfapi.in. Only public price data passes through it; your holdings never leave the phone.
+- The full fund list (~14,000 schemes) is saved on the phone, so search works instantly and offline. Prices refresh automatically when you open the app (at most every 3 hours) or with the refresh button.
 
 ## Insights rules
 
@@ -37,7 +45,7 @@ Create an optimized installable PWA build with `npm run build`, then serve `dist
 
 ## Data portability
 
-Use **Export my data** in the navigation to save a versioned JSON backup. It includes records, expense groups, settings, the manually entered investment valuation, saved categories, and stored assets. **Restore from backup** replaces the local finance data with a validated supported backup. **Clear local data** removes all local finance records after a confirmation. Keep an export somewhere safe before clearing; this action cannot be undone.
+Use **Export my data** in the navigation to save a versioned JSON backup. It includes records, expense groups, settings, your mutual funds, the other-investments total, saved categories, and stored assets. **Restore from backup** replaces the local finance data with a validated supported backup. **Clear local data** removes all local finance records after a confirmation. Keep an export somewhere safe before clearing; this action cannot be undone.
 
 ## Checks
 
