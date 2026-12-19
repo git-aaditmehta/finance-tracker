@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie'
 import type { Asset, Bill, Category, Entry, ExpenseGroup, FinanceBackup, Goal, Salary, Settings } from './model'
 import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS, paymentMethodsOf, validateBackup, validateEntry, validFund, type EntryKind } from './model'
+import { addQty, cleanPrice, cleanQty, compareQty, listingKey, LOSS_CATEGORY, pnlEntryId, PROFIT_CATEGORY, saleCost, tradePnl, tradeTotal, validHolding, validOther, validTrade, type Holding, type OtherAsset, type Trade } from './stocks'
 import { cleanUnits, type MutualFund } from './funds'
 import { addUnits, amountFor, dueMonths, sipDate, sipUnits, validateSip, type Sip, type SipRun } from './sip'
 
@@ -16,7 +17,10 @@ class FinanceDatabase extends Dexie {
   funds!: Table<MutualFund, string>
   sips!: Table<Sip, string>
   sipRuns!: Table<SipRun, string>
-  /** Downloaded public data (the AMFI fund list). Not part of backups. */
+  holdings!: Table<Holding, string>
+  trades!: Table<Trade, string>
+  others!: Table<OtherAsset, string>
+  /** Downloaded public data (the AMFI fund list, the stock price list). Not part of backups. */
   cache!: Table<{ key: string; text: string; fetchedAt: number }, string>
   constructor() {
     super('stillwell-finance')
@@ -25,10 +29,21 @@ class FinanceDatabase extends Dexie {
     this.version(3).stores({ entries: 'id, kind, date, status, groupId', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', groups: 'id, closed', settings: 'id', assets: 'id' })
     this.version(4).stores({ entries: 'id, kind, date, status, groupId', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', groups: 'id, closed', settings: 'id', assets: 'id', funds: 'id, schemeCode', cache: 'key' })
     this.version(5).stores({ entries: 'id, kind, date, status, groupId', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', groups: 'id, closed', settings: 'id', assets: 'id', funds: 'id, schemeCode', cache: 'key', sips: 'id, fundId', sipRuns: 'id, sipId, fundId, date' })
+    // v6: stocks, ETFs and a list of other investments. The single "other investments" amount becomes the list's first item.
+    this.version(6).stores({ entries: 'id, kind, date, status, groupId', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', groups: 'id, closed', settings: 'id', assets: 'id', funds: 'id, schemeCode', cache: 'key', sips: 'id, fundId', sipRuns: 'id, sipId, fundId, date', holdings: 'id, isin', trades: 'id, holdingId, date', others: 'id' })
+      .upgrade(async tx => {
+        const s = await tx.table('settings').get('main')
+        if (s && Number.isSafeInteger(s.investmentValue) && s.investmentValue > 0) {
+          await tx.table('others').put(legacyOther(s.investmentValue))
+          await tx.table('settings').put({ ...s, investmentValue: 0 })
+        }
+      })
   }
 }
 export const db = new FinanceDatabase()
-const allStores = () => [db.entries, db.salaries, db.bills, db.goals, db.categories, db.groups, db.funds, db.sips, db.sipRuns, db.settings, db.assets]
+const allStores = () => [db.entries, db.salaries, db.bills, db.goals, db.categories, db.groups, db.funds, db.sips, db.sipRuns, db.holdings, db.trades, db.others, db.settings, db.assets]
+/** Your earlier single “other investments” amount, as an item in the list. */
+const legacyOther = (value: number): OtherAsset => ({ id: crypto.randomUUID(), name: 'Other investments', value, createdAt: new Date().toISOString() })
 
 /** Settings without the storage key, dropping list fields that were never set. */
 export function settingsOnly(s: Settings & { id?: string }): Settings {
@@ -48,16 +63,20 @@ export async function getSettings() { return await db.settings.get('main') ?? { 
 async function blobToBase64(blob: Blob) { const bytes = new Uint8Array(await blob.arrayBuffer()); let binary = ''; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(binary) }
 
 export async function exportBackup(): Promise<FinanceBackup> {
-  const [entries, salaries, bills, goals, categories, groups, funds, sips, sipRuns, settings, assets] = await Promise.all([db.entries.toArray(), db.salaries.toArray(), db.bills.toArray(), db.goals.toArray(), db.categories.toArray(), db.groups.toArray(), db.funds.toArray(), db.sips.toArray(), db.sipRuns.toArray(), getSettings(), db.assets.toArray()])
+  const [entries, salaries, bills, goals, categories, groups, funds, sips, sipRuns, holdings, trades, others, settings, assets] = await Promise.all([db.entries.toArray(), db.salaries.toArray(), db.bills.toArray(), db.goals.toArray(), db.categories.toArray(), db.groups.toArray(), db.funds.toArray(), db.sips.toArray(), db.sipRuns.toArray(), db.holdings.toArray(), db.trades.toArray(), db.others.toArray(), getSettings(), db.assets.toArray()])
   const packedAssets = await Promise.all(assets.map(async asset => ({ id: asset.id, name: asset.name, mimeType: asset.mimeType, data: await blobToBase64(asset.data) })))
-  return { format: 'stillwell-backup', version: 5, exportedAt: new Date().toISOString(), entries, salaries, bills, goals, categories, groups, funds, sips, sipRuns, settings: settingsOnly(settings), assets: packedAssets }
+  return { format: 'stillwell-backup', version: 6, exportedAt: new Date().toISOString(), entries, salaries, bills, goals, categories, groups, funds, sips, sipRuns, holdings, trades, others, settings: settingsOnly(settings), assets: packedAssets }
 }
 export async function restoreBackup(input: unknown) {
   const backup = validateBackup(input)
   const assets = backup.assets.map(asset => ({ ...asset, data: new Blob([Uint8Array.from(atob(asset.data), c => c.charCodeAt(0))], { type: asset.mimeType }) }))
+  // Older backups kept other investments as one amount; it becomes the first item of the list, as on upgrade.
+  const others = [...(backup.others ?? [])]
+  const settings = { ...backup.settings }
+  if (settings.investmentValue > 0) { others.push(legacyOther(settings.investmentValue)); settings.investmentValue = 0 }
   await db.transaction('rw', allStores(), async () => {
     await Promise.all(allStores().map(store => store.clear()))
-    await Promise.all([db.entries.bulkPut(backup.entries), db.salaries.bulkPut(backup.salaries), db.bills.bulkPut(backup.bills), db.goals.bulkPut(backup.goals), db.categories.bulkPut(backup.categories ?? []), db.groups.bulkPut(backup.groups ?? []), db.funds.bulkPut(backup.funds ?? []), db.sips.bulkPut(backup.sips ?? []), db.sipRuns.bulkPut(backup.sipRuns ?? []), db.settings.put({ id: 'main', ...backup.settings }), db.assets.bulkPut(assets)])
+    await Promise.all([db.entries.bulkPut(backup.entries), db.salaries.bulkPut(backup.salaries), db.bills.bulkPut(backup.bills), db.goals.bulkPut(backup.goals), db.categories.bulkPut(backup.categories ?? []), db.groups.bulkPut(backup.groups ?? []), db.funds.bulkPut(backup.funds ?? []), db.sips.bulkPut(backup.sips ?? []), db.sipRuns.bulkPut(backup.sipRuns ?? []), db.holdings.bulkPut(backup.holdings ?? []), db.trades.bulkPut(backup.trades ?? []), db.others.bulkPut(others), db.settings.put({ id: 'main', ...settings }), db.assets.bulkPut(assets)])
   })
 }
 export async function clearLocalData() { await db.transaction('rw', allStores(), async () => { await Promise.all(allStores().map(store => store.clear())) }) }
@@ -76,7 +95,6 @@ export async function saveFund(fund: MutualFund) {
     await db.funds.put(clean)
   })
 }
-/** Removes a fund, its SIPs and any of their instalments that never got units. Ones with units stay in your cash history. */
 /** Sets the amount invested for several funds at once (undefined = not tracked). Units are untouched. */
 export async function setInvestedAmounts(amounts: Record<string, number | undefined>) {
   for (const v of Object.values(amounts)) if (v !== undefined && (!Number.isSafeInteger(v) || v < 0)) throw new Error('Enter valid amounts invested.')
@@ -90,6 +108,7 @@ export async function setInvestedAmounts(amounts: Record<string, number | undefi
     }
   })
 }
+/** Removes a fund, its SIPs and any of their instalments that never got units. Ones with units stay in your cash history. */
 export async function deleteFund(id: string) {
   await db.transaction('rw', [db.funds, db.sips, db.sipRuns], async () => {
     await db.sipRuns.where('fundId').equals(id).filter(r => !r.applied).delete()
@@ -241,7 +260,10 @@ export async function saveEntry(entry: Entry) {
     await db.entries.put(validateEntry(entry, groups))
   })
 }
-export async function deleteEntry(id: string) { await db.entries.delete(id) }
+export async function deleteEntry(id: string) {
+  if ((await db.entries.get(id))?.tradeId) throw new Error('This entry belongs to a share sale. Open the sale to change or remove it.')
+  await db.entries.delete(id)
+}
 
 export async function saveGroup(group: ExpenseGroup) {
   if (!group.title.trim()) throw new Error('Give this group a name.')
@@ -328,15 +350,18 @@ export async function addPaymentMethod(name: string) {
   if (list.some(m => same(m, next))) throw new Error('That payment method already exists.')
   await db.settings.put({ id: 'main', ...settingsOnly(s), paymentMethods: [...list, next] })
 }
-/** Renames a payment method and every entry paid with it. */
+/** Renames a payment method and every entry, SIP and share trade that uses it. */
 export async function renamePaymentMethod(from: string, to: string) {
   const next = to.trim()
   if (!next) throw new Error('Type a name for the payment method.')
   if (next === from) return
-  await db.transaction('rw', [db.entries, db.settings], async () => {
+  await db.transaction('rw', [db.entries, db.settings, db.trades, db.sips, db.sipRuns], async () => {
     const s = await getSettings(), list = paymentMethodsOf(s)
     if (list.some(m => m !== from && same(m, next))) throw new Error('That payment method already exists.')
     await db.entries.filter(e => e.paymentMethod === from).modify({ paymentMethod: next })
+    await db.trades.filter(t => t.method === from).modify({ method: next })
+    await db.sips.filter(x => x.paidFrom === from).modify({ paidFrom: next })
+    await db.sipRuns.filter(r => r.paidFrom === from).modify({ paidFrom: next })
     await db.settings.put({ id: 'main', ...settingsOnly(s), paymentMethods: list.map(m => m === from ? next : m) })
   })
 }
@@ -351,3 +376,139 @@ export async function movePaymentMethod(name: string, by: -1 | 1) {
   ;[list[i], list[j]] = [list[j], list[i]]
   await db.settings.put({ id: 'main', ...settingsOnly(s), paymentMethods: list })
 }
+
+/* ---------- Stocks, ETFs and other investments ---------- */
+
+/** Adds or replaces a stock or ETF holding after checking it. One holding per security. */
+export async function saveHolding(h: Holding) {
+  const qty = h.qty === '0' ? '0' : cleanQty(h.qty)
+  if (!qty) throw new Error('Enter how many you hold, e.g. 25 (up to 4 decimals).')
+  if (!Number.isSafeInteger(h.invested) || h.invested < 0) throw new Error('Enter a valid average buy price.')
+  const clean: Holding = { ...h, qty }
+  if (clean.prevPrice === undefined) delete clean.prevPrice
+  if (!validHolding(clean)) throw new Error('This stock is missing its price. Refresh and try again.')
+  await db.transaction('rw', db.holdings, async () => {
+    const twin = (await db.holdings.toArray()).find(x => x.id !== h.id && listingKey(x) === listingKey(h))
+    if (twin) throw new Error(`You’ve already added ${twin.symbol}. Open it to buy more or edit it.`)
+    await db.holdings.put(clean)
+  })
+}
+/** Removes a holding. With 'keep-history' its purchases and sales stay (cash and income keep them); otherwise they're undone too. */
+export async function deleteHolding(id: string, mode: 'keep-history' | 'delete-history' = 'keep-history') {
+  await db.transaction('rw', [db.holdings, db.trades, db.entries], async () => {
+    if (mode === 'delete-history') {
+      const trades = await db.trades.where('holdingId').equals(id).toArray()
+      await db.entries.bulkDelete(trades.map(t => pnlEntryId(t.id)))
+      await db.trades.bulkDelete(trades.map(t => t.id))
+    }
+    await db.holdings.delete(id)
+  })
+}
+/** Saves newer prices for several holdings at once. */
+export async function setHoldingPrices(updates: { id: string; price: string; priceDate: string; prevPrice?: string }[]) {
+  await db.transaction('rw', db.holdings, async () => {
+    for (const u of updates) {
+      const h = await db.holdings.get(u.id)
+      if (!h) continue
+      const next: Holding = { ...h, price: u.price, priceDate: u.priceDate, prevPrice: u.prevPrice }
+      if (next.prevPrice === undefined) delete next.prevPrice
+      if (validHolding(next)) await db.holdings.put(next)
+    }
+  })
+}
+
+export interface TradeInput { holdingId: string; side: Trade['side']; date: string; qty: string; price: string; charges: number; method: string | null }
+
+/** A checked trade with its totals worked out against the holding as it stands. */
+function buildTrade(h: Holding, input: TradeInput, base: { id: string; createdAt: string; cost?: number }): Trade {
+  const qty = cleanQty(input.qty), price = cleanPrice(input.price)
+  if (!qty) throw new Error('Enter how many shares, e.g. 10 (up to 4 decimals).')
+  if (!price) throw new Error('Enter the price per share.')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) throw new Error('Pick the date.')
+  if (!Number.isSafeInteger(input.charges) || input.charges < 0) throw new Error('Enter charges in rupees, or leave them empty.')
+  const amount = tradeTotal(input.side, qty, price, input.charges)
+  const t: Trade = { id: base.id, holdingId: h.id, name: h.name, symbol: h.symbol, side: input.side, date: input.date, qty, price, charges: input.charges, amount, method: input.method, createdAt: base.createdAt }
+  if (input.side === 'sell') {
+    if (amount < 0) throw new Error('Charges can’t be more than the sale amount.')
+    if (!input.method) throw new Error('Pick where the money from the sale went.')
+    if (compareQty(qty, h.qty) > 0) throw new Error(`You hold ${h.qty} ${h.symbol}. You can’t sell more than that.`)
+    t.cost = base.cost ?? saleCost(h.invested, h.qty, qty)
+  } else if (amount <= 0) throw new Error('Enter the purchase amount.')
+  if (!validTrade(t)) throw new Error('Check the details of this trade.')
+  return t
+}
+/** The holding after a trade is applied (sign 1) or taken back (sign -1). */
+function applyTrade(h: Holding, t: Trade, sign: 1 | -1): Holding {
+  const buying = (t.side === 'buy') === (sign === 1)
+  const qty = addQty(h.qty, t.qty, buying ? 1 : -1)
+  if (qty === null) throw new Error(t.side === 'buy' ? `Undoing this purchase would leave less than 0 ${h.symbol}. Change the quantity held first.` : `You hold ${h.qty} ${h.symbol}. You can’t sell more than that.`)
+  const move = t.side === 'buy' ? t.amount : (t.cost ?? 0)
+  const invested = qty === '0' ? 0 : Math.max(0, h.invested + (buying ? move : -move))
+  return { ...h, qty, invested, updatedAt: new Date().toISOString() }
+}
+/** Keeps a sale's profit-or-loss income entry in step with the sale. */
+async function syncPnl(t: Trade) {
+  if (t.side !== 'sell') { await db.entries.delete(pnlEntryId(t.id)); return }
+  const pnl = tradePnl(t)
+  await db.entries.put({ id: pnlEntryId(t.id), kind: 'income', title: `Sold ${t.qty} ${t.symbol}`, category: pnl >= 0 ? PROFIT_CATEGORY : LOSS_CATEGORY, amount: pnl, date: t.date, status: 'received', paymentMethod: t.method ?? undefined, tradeId: t.id })
+}
+
+/** Records a purchase or sale: the holding, your cash and (for a sale) the profit or loss all update together. */
+export async function recordTrade(input: TradeInput) {
+  return db.transaction('rw', [db.holdings, db.trades, db.entries], async () => {
+    const h = await db.holdings.get(input.holdingId)
+    if (!h) throw new Error('This holding no longer exists.')
+    const t = buildTrade(h, input, { id: crypto.randomUUID(), createdAt: new Date().toISOString() })
+    await db.holdings.put(applyTrade(h, t, 1))
+    await db.trades.put(t)
+    await syncPnl(t)
+    return t
+  })
+}
+/**
+ * Changes a past trade. The holding moves by the difference. A sale keeps what its shares
+ * cost unless you change how many were sold, so editing its price or date doesn't shift the cost.
+ */
+export async function editTrade(id: string, input: Omit<TradeInput, 'holdingId' | 'side'>) {
+  return db.transaction('rw', [db.holdings, db.trades, db.entries], async () => {
+    const old = await db.trades.get(id)
+    if (!old) throw new Error('This trade no longer exists.')
+    const h = await db.holdings.get(old.holdingId)
+    const full: TradeInput = { ...input, holdingId: old.holdingId, side: old.side }
+    const sameQty = cleanQty(input.qty) === old.qty
+    if (!h) {
+      // The holding was removed: keep the record right without touching any holding.
+      if (!sameQty) throw new Error('This holding was removed, so the quantity can’t change. You can still fix the price, charges, date or method.')
+      const ghost: Holding = { id: old.holdingId, type: 'stock', exchange: 'NSE', symbol: old.symbol, isin: '', name: old.name, qty: old.qty, invested: old.cost ?? 0, price: old.price, priceDate: old.date, createdAt: old.createdAt }
+      const t = buildTrade(ghost, full, { id: old.id, createdAt: old.createdAt, cost: old.cost })
+      await db.trades.put(t); await syncPnl(t); return t
+    }
+    const without = applyTrade(h, old, -1)
+    const t = buildTrade(without, full, { id: old.id, createdAt: old.createdAt, cost: old.side === 'sell' && sameQty ? old.cost : undefined })
+    await db.holdings.put(applyTrade(without, t, 1))
+    await db.trades.put(t)
+    await syncPnl(t)
+    return t
+  })
+}
+/** Removes a trade as if it never happened: the holding, cash and income go back. */
+export async function deleteTrade(id: string) {
+  await db.transaction('rw', [db.holdings, db.trades, db.entries], async () => {
+    const old = await db.trades.get(id)
+    if (!old) return
+    const h = await db.holdings.get(old.holdingId)
+    if (h) await db.holdings.put(applyTrade(h, old, -1))
+    await db.trades.delete(id)
+    await db.entries.delete(pnlEntryId(id))
+  })
+}
+
+export async function saveOther(o: OtherAsset) {
+  const clean: OtherAsset = { id: o.id, name: o.name.trim(), value: o.value, createdAt: o.createdAt, updatedAt: new Date().toISOString() }
+  if (o.note?.trim()) clean.note = o.note.trim()
+  if (!clean.name) throw new Error('Give this investment a name, e.g. Fixed deposit.')
+  if (!Number.isSafeInteger(clean.value) || clean.value < 0) throw new Error('Enter its current value.')
+  if (!validOther(clean)) throw new Error('Check the details.')
+  await db.others.put(clean)
+}
+export async function deleteOther(id: string) { await db.others.delete(id) }

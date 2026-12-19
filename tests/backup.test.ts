@@ -33,7 +33,7 @@ describe('local data controls', () => {
 })
 
 describe('versioned backup and restore', () => {
-  it('restores a version 2 backup and re-exports it as version 5 with every store intact', async () => {
+  it('restores a version 2 backup and re-exports it as version 6 with every store intact', async () => {
     const backup = sampleBackup()
     await restoreBackup(backup)
     const exported = await exportBackup()
@@ -42,9 +42,11 @@ describe('versioned backup and restore', () => {
     expect(exported.bills).toEqual(backup.bills)
     expect(exported.goals).toEqual(backup.goals)
     expect(exported.categories).toEqual(backup.categories)
-    expect(exported.version).toBe(5)
+    expect(exported.version).toBe(6)
     expect(exported.groups).toEqual([])
-    expect(exported.settings).toEqual(backup.settings)
+    // Other investments were one amount in older backups; it comes back as the first item of the list.
+    expect(exported.settings).toEqual({ ...backup.settings, investmentValue: 0 })
+    expect(backup.settings.investmentValue > 0 ? exported.others!.map(o => [o.name, o.value]) : exported.others).toEqual(backup.settings.investmentValue > 0 ? [['Other investments', backup.settings.investmentValue]] : [])
     expect(exported.assets).toEqual(backup.assets)
   })
   it('restores a version 1 backup without custom categories', async () => {

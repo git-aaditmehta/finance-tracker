@@ -495,3 +495,13 @@ input[type=date] { appearance: none; -webkit-appearance: none; display: flex; al
 .switch.on { background: var(--accent) }
 .switch.on span { transform: translateX(18px) }
 .toggle-row:focus-visible .switch { box-shadow: 0 0 0 3px #dcebe1 }
+.card-sum { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums }
+.market { display: grid; gap: 12px; margin-top: 14px }
+.market-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px }
+.market-head .nav-status { margin: 0; flex: 1; min-width: 0 }
+.booked { margin: 0; font-size: 14px }
+.sold-list { display: grid; gap: 2px }
+.trade-actions { display: flex; gap: 10px }
+.trade-actions .btn { justify-content: center }
+.confirm-foot { display: grid; gap: 8px; width: 100% }
+.foot-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end }

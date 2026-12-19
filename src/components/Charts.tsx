@@ -13,8 +13,9 @@ function compact(paise: number) {
 /** Donut with a centred total. Categories past the colour palette fold into one grey slice. */
 export function Donut({ items, color, label, total }: { items: CategoryTotal[]; color: (key: string) => string; label: string; total: number }) {
   const fmt = useFmt()
-  const coloured = items.filter(i => color(i.key) !== FOLDED_COLOR)
-  const folded = items.filter(i => color(i.key) === FOLDED_COLOR).reduce((n, i) => n + i.amount, 0)
+  const positive = items.filter(i => i.amount > 0)
+  const coloured = positive.filter(i => color(i.key) !== FOLDED_COLOR)
+  const folded = positive.filter(i => color(i.key) === FOLDED_COLOR).reduce((n, i) => n + i.amount, 0)
   const data = [...coloured.map(i => ({ key: i.key, name: i.name, amount: i.amount, fill: color(i.key) })), ...(folded ? [{ key: 'folded', name: 'Smaller categories', amount: folded, fill: FOLDED_COLOR }] : [])]
   return <div className="donut" role="img" aria-label={`${label}: ${fmt(total)} across ${items.length} categories`}>
     <ResponsiveContainer width="100%" height="100%">

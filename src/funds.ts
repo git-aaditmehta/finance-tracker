@@ -70,7 +70,7 @@ export function parseDecimal(text: string, scale: number): bigint | null {
 /** Units are entered with up to 4 decimals; AMFI publishes some NAVs with up to 8, so allow 10. */
 const UNIT_SCALE = 4, NAV_SCALE = 10
 /** Divides and rounds half away from zero. */
-function divRound(n: bigint, d: bigint) { const neg = n < 0n, a = neg ? -n : n, q = (a * 2n + d) / (2n * d); return neg ? -q : q }
+export function divRound(n: bigint, d: bigint) { const neg = n < 0n, a = neg ? -n : n, q = (a * 2n + d) / (2n * d); return neg ? -q : q }
 
 /** Market value in paise: units × NAV, computed exactly and rounded to the nearest paisa. */
 export function fundValue(units: string, nav: string): number {
@@ -189,18 +189,18 @@ export function buildIndex(list: FundListing[]): FundIndex {
 }
 
 /** True when `t` spells out two or more consecutive words by their starting letters, e.g. "ppfc" or "parpfc". */
-function acronym(t: string, ws: string[], start: number): boolean {
+export function acronym(t: string, ws: string[], start: number, stop: Set<string> = STOP): boolean {
   const go = (ti: number, wi: number, used: number): boolean => {
     if (ti === t.length) return used >= 2
     if (wi >= ws.length) return false
     const w = ws[wi]
     for (let k = Math.min(w.length, t.length - ti); k >= 1; k--) if (t.startsWith(w.slice(0, k), ti) && go(ti + k, wi + 1, used + 1)) return true
-    return used > 0 && STOP.has(w) ? go(ti, wi + 1, used) : false
+    return used > 0 && stop.has(w) ? go(ti, wi + 1, used) : false
   }
   return go(0, start, 0)
 }
 /** At most one edit (typo, missing or extra letter, or swapped pair) between a and b. */
-function nearly(a: string, b: string) {
+export function nearly(a: string, b: string) {
   if (Math.abs(a.length - b.length) > 1) return false
   let i = 0
   while (i < a.length && i < b.length && a[i] === b[i]) i++

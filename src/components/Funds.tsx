@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Check, ChevronRight, LineChart, Pencil, Plus, RefreshCw, Repeat, Search, Trash2, Wallet, X } from 'lucide-react'
+import { Check, ChevronRight, LineChart, Pencil, Plus, RefreshCw, Repeat, Search, Trash2, X } from 'lucide-react'
 import { cleanUnits, fundTotals, fundType, fundValue, parseDecimal, planLabel, searchFunds, tidyNav, type FundIndex, type FundListing, type MutualFund } from '../funds'
 import { cachedIndex, getFundIndex } from '../navService'
 import { shortDate } from '../analytics'
@@ -7,6 +7,8 @@ import { EmptyState, Sheet, ShareList, newId, useFmt } from '../ui'
 import { AmountInput, Err } from './Forms'
 import { SipCard, sipStatus } from './Sips'
 import { amountFor, monthKey, nextInstalment, sipPending, type Sip, type SipRun } from '../sip'
+import { marketTotals, othersTotal, type Holding, type HoldingType, type OtherAsset, type Trade } from '../stocks'
+import { OthersCard } from './Stocks'
 
 const TYPE_ORDER = ['Equity', 'Debt', 'Hybrid', 'Index & ETF', 'Fund of funds', 'Solution oriented', 'Other']
 const TYPE_COLORS = ['#0a7a55', '#3d6cc4', '#e0782f', '#7a58cc', '#13a39b', '#c49412', '#9aa39c']
@@ -24,10 +26,14 @@ function Signed({ value, base, hideZero = false }: { value: number; base?: numbe
   return <span className={value > 0 ? 'in' : value < 0 ? 'neg' : 'muted'}>{value > 0 ? '+' : value < 0 ? '−' : ''}{fmt(Math.abs(value))}{base !== undefined && base > 0 && ` · ${pct(value, base)}`}</span>
 }
 
-export function InvestmentsPage({ funds, sips, sipRuns, today, other, refreshing, checkedAt, priceNote, onRefresh, onAddFund, onEditFund, onEditOther, onAddSip, onEditSip, onOpenRun, onConfirmSips, onEditInvested, ask }: {
-  funds: MutualFund[]; sips: Sip[]; sipRuns: SipRun[]; today: string; other: number; refreshing: boolean; checkedAt: number | null; priceNote: string
-  onRefresh: () => void; onAddFund: () => void; onEditFund: (f: MutualFund) => void; onEditOther: () => void
-  onAddSip: () => void; onEditSip: (s: Sip) => void; onOpenRun: (r: SipRun) => void; onConfirmSips: () => void; onEditInvested: () => void; ask: boolean
+export interface OthersProps {
+  holdings: Holding[]; trades: Trade[]; others: OtherAsset[]; legacyOther: number; refreshing: boolean; checkedAt: number | null; priceNote: string
+  onRefresh: () => void; onAddHolding: (t: HoldingType) => void; onOpenHolding: (h: Holding) => void; onAddOther: () => void; onOpenOther: (o: OtherAsset) => void
+}
+export function InvestmentsPage({ funds, sips, sipRuns, today, refreshing, checkedAt, priceNote, onRefresh, onAddFund, onEditFund, onAddSip, onEditSip, onOpenRun, onConfirmSips, onEditInvested, ask, market }: {
+  funds: MutualFund[]; sips: Sip[]; sipRuns: SipRun[]; today: string; refreshing: boolean; checkedAt: number | null; priceNote: string
+  onRefresh: () => void; onAddFund: () => void; onEditFund: (f: MutualFund) => void
+  onAddSip: () => void; onEditSip: (s: Sip) => void; onOpenRun: (r: SipRun) => void; onConfirmSips: () => void; onEditInvested: () => void; ask: boolean; market: OthersProps
 }) {
   const fmt = useFmt()
   const t = useMemo(() => fundTotals(funds), [funds])
@@ -38,6 +44,7 @@ export function InvestmentsPage({ funds, sips, sipRuns, today, other, refreshing
     return [...m].sort((a, b) => b[1] - a[1]).map(([k, amount]) => ({ key: k, name: k, amount, share: t.value ? amount / t.value : 0 }))
   }, [rows, t.value])
   const pending = sipPending(sipRuns)
+  const other = marketTotals(market.holdings).value + othersTotal(market.others) + market.legacyOther
   const total = t.value + pending + other
   const sipByFund = new Map(sips.map(s => [s.fundId, s]))
 
@@ -47,7 +54,7 @@ export function InvestmentsPage({ funds, sips, sipRuns, today, other, refreshing
       <strong className="invest-total">{fmt(total)}</strong>
       <div className="invest-split">
         <div><span><i className="dot" style={{ background: '#0a7a55' }} />Mutual funds</span><b>{fmt(t.value + pending)}</b></div>
-        <div><span><i className="dot" style={{ background: '#9aa39c' }} />Other</span><b>{fmt(other)}</b></div>
+        <div><span><i className="dot" style={{ background: '#3d6cc4' }} />Others</span><b>{fmt(other)}</b></div>
       </div>
       <p className="hint">Both are added to your net worth.</p>
     </section>
@@ -101,11 +108,7 @@ export function InvestmentsPage({ funds, sips, sipRuns, today, other, refreshing
 
     <SipCard sips={sips} funds={funds} runs={sipRuns} today={today} ask={ask} onAdd={onAddSip} onOpen={onEditSip} onOpenRun={onOpenRun} onConfirm={onConfirmSips} />
 
-    <section className="card">
-      <div className="card-head"><h2 className="card-title">Other investments</h2><button className="btn ghost small" onClick={onEditOther}><Pencil size={15} />Edit</button></div>
-      <div className="row other-row"><span className="row-icon in"><Wallet size={17} /></span><span className="row-text wrap"><b>{fmt(other)}</b><small>FDs, stocks, gold, anything else</small></span></div>
-      {funds.length > 0 && other > 0 && <p className="hint">Don’t include your mutual funds here; they’re counted above.</p>}
-    </section>
+    <OthersCard holdings={market.holdings} trades={market.trades} others={market.others} refreshing={market.refreshing} checkedAt={market.checkedAt} priceNote={market.priceNote} onRefresh={market.onRefresh} onAddHolding={market.onAddHolding} onOpenHolding={market.onOpenHolding} onAddOther={market.onAddOther} onOpenOther={market.onOpenOther} />
   </div>
 }
 

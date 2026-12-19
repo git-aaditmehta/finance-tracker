@@ -99,14 +99,6 @@ export function SalaryForm({ initial, onSave, onRemove, onClose }: { initial?: S
   </Sheet>
 }
 
-export function InvestmentForm({ value, onSave, onClose }: { value: number; onSave: (paise: number) => Promise<void>; onClose: () => void }) {
-  const [amount, setAmount] = useState(value ? String(value / 100) : ''), [err, setErr] = useState('')
-  async function submit(e: FormEvent) { e.preventDefault(); const n = parse(amount); if (amount.trim() === '' || !Number.isFinite(n) || n < 0 || !/^\d+(\.\d{1,2})?$/.test(amount.replace(/[,\s]/g, ''))) { setErr('Enter the current total value, or 0.'); return } await onSave(rupeesToPaise(n)) }
-  return <Sheet title="Other investments" onClose={onClose} footer={<SubmitFoot form="inv-form" label="Save value" />}>
-    <form id="inv-form" className="form" onSubmit={submit} noValidate><AmountInput autoFocus label="Current total value" value={amount} onChange={setAmount} /><p className="hint">FDs, stocks, gold or anything else, as one total. Leave out your mutual funds; they’re tracked separately and added for you. Use 0 if you have nothing else.</p><Err text={err} /></form>
-  </Sheet>
-}
-
 export function SettingsSheet({ settings, onSave, onToggle, onExport, onRestore, onClear, onRefresh, onCategories, onSalary, onClose }: { settings: Settings; onSave: (openingCash: number, multiplier: number) => Promise<void>; onToggle: (patch: Partial<Settings>) => Promise<void>; onExport: () => void; onRestore: (f?: File) => void; onClear: () => void; onRefresh: () => void; onCategories: () => void; onSalary: () => void; onClose: () => void }) {
   const [opening, setOpening] = useState(String(settings.openingCash / 100)), [multiplier, setMultiplier] = useState(String(settings.luxuryMultiplier)), [err, setErr] = useState('')
   async function submit(e: FormEvent) { e.preventDefault(); const o = parse(opening), m = Number(multiplier); if (!Number.isFinite(o) || o < 0 || !(m >= 1 && m <= 100)) { setErr('Enter a starting cash of 0 or more, and a multiplier from 1 to 100.'); return } await onSave(rupeesToPaise(o), m) }

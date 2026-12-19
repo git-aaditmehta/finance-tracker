@@ -1,5 +1,6 @@
 import { cleanUnits, isValidNav, type MutualFund } from './funds'
 import { validateSip, validRun, type Sip, type SipRun } from './sip'
+import { listingKey, pnlEntryId, tradePnl, validHolding, validOther, validTrade, type Holding, type OtherAsset, type Trade } from './stocks'
 
 export type EntryKind = 'income' | 'expense'
 export type EntryStatus = 'received' | 'pending' | 'paid' | 'unpaid'
@@ -20,6 +21,8 @@ export interface Entry {
   /** Set when this entry belongs to an expense group (e.g. "Goa trip"). */
   groupId?: string
   paymentMethod?: PaymentMethod
+  /** Set on the income entry that carries a share sale's profit or loss (it can be below zero). Managed by the sale. */
+  tradeId?: string
 }
 /** A named bundle of expenses that shows up as one line in the activity list. */
 export interface ExpenseGroup {
@@ -52,7 +55,7 @@ export interface Settings {
 }
 export interface Asset { id: string; name: string; mimeType: string; data: Blob }
 export interface BackupAsset { id: string; name: string; mimeType: string; data: string }
-export interface FinanceBackup { format: 'stillwell-backup'; version: 1 | 2 | 3 | 4 | 5; exportedAt: string; entries: Entry[]; salaries: Salary[]; bills: Bill[]; goals: Goal[]; categories?: Category[]; groups?: ExpenseGroup[]; funds?: MutualFund[]; sips?: Sip[]; sipRuns?: SipRun[]; settings: Settings; assets: BackupAsset[] }
+export interface FinanceBackup { format: 'stillwell-backup'; version: 1 | 2 | 3 | 4 | 5 | 6; exportedAt: string; entries: Entry[]; salaries: Salary[]; bills: Bill[]; goals: Goal[]; categories?: Category[]; groups?: ExpenseGroup[]; funds?: MutualFund[]; sips?: Sip[]; sipRuns?: SipRun[]; holdings?: Holding[]; trades?: Trade[]; others?: OtherAsset[]; settings: Settings; assets: BackupAsset[] }
 
 export const DEFAULT_SETTINGS: Settings = { currency: 'INR', locale: 'en-IN', openingCash: 0, luxuryMultiplier: 10, investmentValue: 0 }
 export const DEFAULT_CATEGORIES: Record<EntryKind, string[]> = {
@@ -78,16 +81,17 @@ export const paiseToRupees = (paise: number) => paise / 100
 export const isSettled = (entry: Entry) => entry.status === 'received' || entry.status === 'paid'
 
 /**
- * Cash, investments and net worth. `otherInvestments` is the value you type in yourself;
- * `fundsValue` is your mutual funds at their latest NAV. Investments = both.
+ * Cash, investments and net worth. `otherInvestments` is the values you type in yourself;
+ * `fundsValue` is your mutual funds at their latest NAV; `market` is your stocks and ETFs at
+ * their latest close, and how their purchases and sales moved your cash.
  */
-export function calculateSnapshot(entries: Entry[], openingCash: number, otherInvestments: number, fundsValue = 0, sip: { cash: number; pending: number } = { cash: 0, pending: 0 }) {
+export function calculateSnapshot(entries: Entry[], openingCash: number, otherInvestments: number, fundsValue = 0, sip: { cash: number; pending: number } = { cash: 0, pending: 0 }, market: { value: number; cash: number } = { value: 0, cash: 0 }) {
   // SIP instalments leave cash when paid from one of your methods; until their units arrive they count at cost.
-  const investmentValue = otherInvestments + fundsValue + sip.pending
+  const investmentValue = otherInvestments + fundsValue + sip.pending + market.value
   const receivedIncome = entries.filter(e => e.kind === 'income' && e.status === 'received').reduce((n, e) => n + e.amount, 0)
   const paidExpenses = entries.filter(e => e.kind === 'expense' && e.status === 'paid').reduce((n, e) => n + e.amount, 0)
-  const availableCash = openingCash + receivedIncome - paidExpenses - sip.cash
-  return { receivedIncome, paidExpenses, availableCash, otherInvestments, fundsValue, investmentValue, netWorth: availableCash + investmentValue }
+  const availableCash = openingCash + receivedIncome - paidExpenses - sip.cash + market.cash
+  return { receivedIncome, paidExpenses, availableCash, otherInvestments, fundsValue, marketValue: market.value, investmentValue, netWorth: availableCash + investmentValue }
 }
 export function settleEntry(entry: Entry, settledOn: string): Entry {
   if (entry.kind === 'income' && entry.status === 'pending') return { ...entry, status: 'received', date: settledOn }
@@ -112,11 +116,13 @@ export function expenseBreakdown(entries: Entry[], month: string, groups?: Map<s
 }
 /** "Other" with a typed label becomes that label; "Other" left blank stays "Other". */
 export function categoryForEntry(selected: string, otherLabel: string) { return selected === 'Other' ? (otherLabel.trim() || 'Other') : selected }
-export function cashHistory(entries: Entry[], openingCash: number, sipRuns: SipRun[] = []) {
+export function cashHistory(entries: Entry[], openingCash: number, sipRuns: SipRun[] = [], trades: Trade[] = []) {
   const settled = entries.filter(isSettled)
   const byDate = new Map<string, number>()
   for (const entry of settled) byDate.set(entry.date, (byDate.get(entry.date) ?? 0) + (entry.kind === 'income' ? entry.amount : -entry.amount))
   for (const run of sipRuns) if (run.confirmed && run.paidFrom !== null) byDate.set(run.date, (byDate.get(run.date) ?? 0) - run.amount)
+  // Purchases paid from cash leave it; a sale brings back what the shares cost (its profit or loss is an income entry).
+  for (const t of trades) { const change = t.side === 'buy' ? (t.method !== null ? -t.amount : 0) : (t.cost ?? 0); if (change) byDate.set(t.date, (byDate.get(t.date) ?? 0) + change) }
   let balance = openingCash
   const points = [{ label: 'Opening', amount: balance }]
   for (const [date, change] of [...byDate].sort(([a], [b]) => a.localeCompare(b))) {
@@ -167,7 +173,8 @@ export function validFund(f: unknown): f is MutualFund {
 export function validateBackup(value: unknown): FinanceBackup {
   if (!value || typeof value !== 'object') throw new Error('This file is not a Stillwell backup.')
   const b = value as Partial<FinanceBackup>
-  if (b.format !== 'stillwell-backup' || (b.version !== 1 && b.version !== 2 && b.version !== 3 && b.version !== 4 && b.version !== 5)) throw new Error('This backup format or version is not supported.')
+  if (b.format !== 'stillwell-backup' || !b.version || ![1, 2, 3, 4, 5, 6].includes(b.version)) throw new Error('This backup format or version is not supported.')
+  const version = b.version
   for (const key of ['entries', 'salaries', 'bills', 'goals', 'assets'] as const) if (!Array.isArray(b[key])) throw new Error(`Backup is missing ${key}.`)
   if (!b.settings || typeof b.settings !== 'object') throw new Error('Backup is missing settings.')
   const settings = b.settings as Partial<Settings>
@@ -176,9 +183,18 @@ export function validateBackup(value: unknown): FinanceBackup {
   if (!isStringList(settings.hiddenCategories) || !isStringList(settings.paymentMethods) || ![undefined, true, false].includes(settings.sipAsk) || ![undefined, true, false].includes(settings.sipAdvanced)) throw new Error('Backup settings are incomplete or invalid.')
   const arrays = b as Partial<FinanceBackup>
   if (b.version !== 1 && !Array.isArray(arrays.categories)) throw new Error('Backup is missing categories.')
-  if (b.version >= 3 && !Array.isArray(arrays.groups)) throw new Error('Backup is missing groups.')
-  if (b.version >= 4 && !Array.isArray(arrays.funds)) throw new Error('Backup is missing mutual funds.')
-  if (b.version >= 5 && (!Array.isArray(arrays.sips) || !Array.isArray(arrays.sipRuns))) throw new Error('Backup is missing SIPs.')
+  if (version >= 3 && !Array.isArray(arrays.groups)) throw new Error('Backup is missing groups.')
+  if (version >= 4 && !Array.isArray(arrays.funds)) throw new Error('Backup is missing mutual funds.')
+  if (version >= 5 && (!Array.isArray(arrays.sips) || !Array.isArray(arrays.sipRuns))) throw new Error('Backup is missing SIPs.')
+  if (version >= 6 && (!Array.isArray(arrays.holdings) || !Array.isArray(arrays.trades) || !Array.isArray(arrays.others))) throw new Error('Backup is missing stocks and other investments.')
+  if (arrays.holdings?.some(h => !validHolding(h))) throw new Error('Backup contains an invalid stock or ETF.')
+  if (new Set((arrays.holdings ?? []).map(h => listingKey(h))).size !== (arrays.holdings ?? []).length) throw new Error('Backup lists the same stock twice.')
+  if (arrays.trades?.some(t => !validTrade(t))) throw new Error('Backup contains an invalid purchase or sale.')
+  if (arrays.others?.some(o => !validOther(o))) throw new Error('Backup contains an invalid investment.')
+  // Every sale has exactly its profit-or-loss entry, and every such entry belongs to a sale.
+  const sales = new Map((arrays.trades ?? []).filter(t => t.side === 'sell').map(t => [t.id, t]))
+  const linked = (arrays.entries ?? []).filter(e => e && e.tradeId !== undefined)
+  if (linked.some(e => { const t = sales.get(e.tradeId!); return !t || e.id !== pnlEntryId(t.id) || e.kind !== 'income' || e.status !== 'received' || e.amount !== tradePnl(t) }) || linked.length !== sales.size) throw new Error('Backup’s share sales don’t match their profit and loss entries.')
   if (arrays.sips?.some(s => !s || validateSip(s) !== null)) throw new Error('Backup contains an invalid SIP.')
   const fundIds = new Set((arrays.funds ?? []).map(f => f.id))
   if (arrays.sips?.some(s => !fundIds.has(s.fundId))) throw new Error('Backup contains a SIP for a fund that isn’t in it.')
@@ -188,7 +204,7 @@ export function validateBackup(value: unknown): FinanceBackup {
   if (arrays.categories?.some(item => !item || typeof item.id !== 'string' || typeof item.name !== 'string' || !item.name.trim() || !['income', 'expense'].includes(item.kind))) throw new Error('Backup contains an invalid category.')
   if (arrays.groups?.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !item.title.trim() || typeof item.category !== 'string' || (item.budget !== undefined && (!Number.isSafeInteger(item.budget) || item.budget < 0)))) throw new Error('Backup contains an invalid group.')
   const groupIds = new Set((arrays.groups ?? []).map(g => g.id))
-  if (arrays.entries!.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !Number.isSafeInteger(item.amount) || item.amount < 0 || !['income', 'expense'].includes(item.kind) || !['received', 'pending', 'paid', 'unpaid'].includes(item.status) || (item.groupId !== undefined && !groupIds.has(item.groupId)))) throw new Error('Backup contains an invalid activity entry.')
+  if (arrays.entries!.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !Number.isSafeInteger(item.amount) || (item.amount < 0 && item.tradeId === undefined) || !['income', 'expense'].includes(item.kind) || !['received', 'pending', 'paid', 'unpaid'].includes(item.status) || (item.groupId !== undefined && !groupIds.has(item.groupId)))) throw new Error('Backup contains an invalid activity entry.')
   if (arrays.goals!.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !Number.isSafeInteger(item.target) || !Number.isSafeInteger(item.saved) || item.target < 0 || item.saved < 0 || item.saved > item.target)) throw new Error('Backup contains an invalid goal.')
   if (arrays.assets!.some(item => !item || typeof item.id !== 'string' || typeof item.name !== 'string' || typeof item.mimeType !== 'string' || typeof item.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(item.data))) throw new Error('Backup contains an invalid stored asset.')
   return b as FinanceBackup

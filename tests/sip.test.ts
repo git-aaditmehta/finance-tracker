@@ -182,7 +182,7 @@ describe('SIP storage', () => {
     await setup({ start: '2026-12' })
     await syncSipRuns('2026-12-19'); await confirmSipRun('s1:2026-12')
     const backup = await exportBackup()
-    expect(backup.version).toBe(5)
+    expect(backup.version).toBe(6)
     await clearLocalData()
     await restoreBackup(JSON.parse(JSON.stringify(backup)))
     expect(await db.sips.get('s1')).toMatchObject({ amount: 500000, day: 5 })

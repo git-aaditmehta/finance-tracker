@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Activity, CalendarDays, Check, ChartPie, Eye, EyeOff, House, LayoutGrid, Plus, Settings2, ShieldCheck, Target, TrendingUp, X } from 'lucide-react'
-import { addPaymentMethod, clearLocalData, confirmSipRun, db, deleteEntry, deleteFund, deleteSip, editSipRun, saveFund, saveSip, setInvestedAmounts, undoSipRun, deleteGroup, exportBackup, getSettings, movePaymentMethod, removeCategory, removePaymentMethod, renameCategory, renamePaymentMethod, restoreBackup, restoreCategory, saveEntry, saveGoal, saveGroup, saveMonthlySalary, updateSettings } from './db'
+import { addPaymentMethod, clearLocalData, confirmSipRun, db, deleteEntry, deleteHolding, deleteOther, deleteTrade, editTrade, recordTrade, saveHolding, saveOther, deleteFund, deleteSip, editSipRun, saveFund, saveSip, setInvestedAmounts, undoSipRun, deleteGroup, exportBackup, getSettings, movePaymentMethod, removeCategory, removePaymentMethod, renameCategory, renamePaymentMethod, restoreBackup, restoreCategory, saveEntry, saveGoal, saveGroup, saveMonthlySalary, updateSettings } from './db'
 import { calculateSnapshot, DEFAULT_SETTINGS, effectiveCategory, money, paymentMethodsOf, settleEntry, visibleCategories, type Bill, type Category, type Entry, type EntryKind, type ExpenseGroup, type Goal, type Salary, type Settings } from './model'
 import { DEFAULT_FILTERS, type Filters } from './analytics'
 import { FmtContext, newId, Sheet, todayISO } from './ui'
@@ -15,14 +15,18 @@ import { fundTotals, type MutualFund } from './funds'
 import { lastChecked, pricesDue, processSips, refreshFundPrices } from './navService'
 import { runsToConfirm, sipCash, sipPending, type Sip, type SipRun } from './sip'
 import { SipConfirmSheet, SipForm, SipRunSheet } from './components/Sips'
-import { AllocateSheet, BillForm, Confirm, CustomiseSheet, GoalForm, InvestmentForm, SalaryForm, SettingsSheet, SettleSheet } from './components/Forms'
+import { marketTotals, othersTotal, tradeCash, type Holding, type HoldingType, type OtherAsset, type Trade } from './stocks'
+import { refreshHoldingPrices, stockPricesDue, stocksChecked } from './stockService'
+import { HoldingSheet, OtherSheet, TradeSheet } from './components/Stocks'
+import { AllocateSheet, BillForm, Confirm, CustomiseSheet, GoalForm, SalaryForm, SettingsSheet, SettleSheet } from './components/Forms'
 
 type Page = 'Overview' | 'Activity' | 'Insights' | 'Goals' | 'Bills' | 'Investments'
 type SheetState =
   | { type: 'entry'; initial?: Entry; preset?: Partial<Entry> }
   | { type: 'group'; initial?: ExpenseGroup }
-  | { type: 'goal'; initial?: Goal } | { type: 'salary' } | { type: 'customise' } | { type: 'removeSalary' } | { type: 'investment' } | { type: 'settings' } | { type: 'more' } | { type: 'clear' }
+  | { type: 'goal'; initial?: Goal } | { type: 'salary' } | { type: 'customise' } | { type: 'removeSalary' } | { type: 'settings' } | { type: 'more' } | { type: 'clear' }
   | { type: 'bill'; initial?: Bill } | { type: 'fund'; initial?: MutualFund }
+  | { type: 'holding'; holdingType: HoldingType; initial?: Holding } | { type: 'trade'; holdingId?: string; side?: Trade['side']; trade?: Trade } | { type: 'other'; initial?: OtherAsset }
   | { type: 'sip'; initial?: Sip; fundId?: string } | { type: 'sipRun'; run: SipRun } | { type: 'sipConfirm' } | { type: 'invested' }
   | { type: 'allocate'; goal: Goal } | { type: 'settle'; entry: Entry }
   | { type: 'deleteGoal'; goal: Goal } | { type: 'deleteBill'; bill: Bill }
@@ -44,6 +48,12 @@ export default function App() {
   const [funds, setFunds] = useState<MutualFund[]>([])
   const [sips, setSips] = useState<Sip[]>([])
   const [sipRuns, setSipRuns] = useState<SipRun[]>([])
+  const [holdings, setHoldings] = useState<Holding[]>([])
+  const [trades, setTrades] = useState<Trade[]>([])
+  const [others, setOthers] = useState<OtherAsset[]>([])
+  const [refreshingStocks, setRefreshingStocks] = useState(false)
+  const [stocksAt, setStocksAt] = useState<number | null>(() => stocksChecked())
+  const [stockNote, setStockNote] = useState('')
   const [askedSips, setAskedSips] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [refreshingNav, setRefreshingNav] = useState(false)
@@ -57,8 +67,8 @@ export default function App() {
   const [notice, setNotice] = useState('')
 
   const refresh = useCallback(async () => {
-    const [e, g, gl, b, s, c, f, sp, sr, st] = await Promise.all([db.entries.toArray(), db.groups.toArray(), db.goals.toArray(), db.bills.toArray(), db.salaries.toArray(), db.categories.toArray(), db.funds.toArray(), db.sips.toArray(), db.sipRuns.toArray(), getSettings()])
-    setEntries(e.sort((a, b) => b.date.localeCompare(a.date))); setGroups(g); setGoals(gl); setBills(b); setSalaries(s); setCategories(c); setFunds(f); setSips(sp); setSipRuns(sr); setSettings(st); setLoaded(true)
+    const [e, g, gl, b, s, c, f, sp, sr, h, tr, o, st] = await Promise.all([db.entries.toArray(), db.groups.toArray(), db.goals.toArray(), db.bills.toArray(), db.salaries.toArray(), db.categories.toArray(), db.funds.toArray(), db.sips.toArray(), db.sipRuns.toArray(), db.holdings.toArray(), db.trades.toArray(), db.others.toArray(), getSettings()])
+    setEntries(e.sort((a, b) => b.date.localeCompare(a.date))); setGroups(g); setGoals(gl); setBills(b); setSalaries(s); setCategories(c); setFunds(f); setSips(sp); setSipRuns(sr); setHoldings(h); setTrades(tr); setOthers(o); setSettings(st); setLoaded(true)
   }, [])
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 3500); return () => clearTimeout(t) }, [notice])
@@ -67,7 +77,7 @@ export default function App() {
   const fmt = useCallback((n: number) => hidden ? '₹ ••••' : money(n, settings.currency, settings.locale), [hidden, settings.currency, settings.locale])
   const groupMap = useMemo(() => new Map(groups.map(g => [g.id, g])), [groups])
   const fundsValue = useMemo(() => fundTotals(funds).value, [funds])
-  const snapshot = useMemo(() => calculateSnapshot(entries, settings.openingCash, settings.investmentValue || 0, fundsValue, { cash: sipCash(sipRuns), pending: sipPending(sipRuns) }), [entries, settings, fundsValue, sipRuns])
+  const snapshot = useMemo(() => calculateSnapshot(entries, settings.openingCash, othersTotal(others) + (settings.investmentValue || 0), fundsValue, { cash: sipCash(sipRuns), pending: sipPending(sipRuns) }, { value: marketTotals(holdings).value, cash: tradeCash(trades) }), [entries, settings, fundsValue, sipRuns, holdings, trades, others])
   const toConfirm = useMemo(() => runsToConfirm(sipRuns), [sipRuns])
   const salary = salaries.find(s => s.active)
   const openGroup = openGroupId ? groupMap.get(openGroupId) : undefined
@@ -76,6 +86,8 @@ export default function App() {
   const methods = paymentMethodsOf(settings)
   const usage = useMemo(() => { const m = new Map<string, number>(); for (const e of entries) { const k = `${e.kind}:${effectiveCategory(e, groupMap)}`; m.set(k, (m.get(k) ?? 0) + 1) } return m }, [entries, groupMap])
   const methodUsage = useMemo(() => { const m = new Map<string, number>(); for (const e of entries) if (e.paymentMethod) m.set(e.paymentMethod, (m.get(e.paymentMethod) ?? 0) + 1); return m }, [entries])
+  /** A sale's profit-or-loss entry opens its sale; every other entry opens the entry form. */
+  const openEntry = useCallback((e: Entry) => { const t = e.tradeId ? trades.find(x => x.id === e.tradeId) : undefined; setSheet(t ? { type: 'trade', trade: t } : { type: 'entry', initial: e }) }, [trades])
   /** Runs a change to the lists, then reloads; errors reach the sheet that asked. */
   const listChange = async (fn: () => Promise<unknown>) => { await fn(); await refresh() }
 
@@ -148,6 +160,37 @@ export default function App() {
   async function onDeleteSip(id: string) { await deleteSip(id); await refresh(); setSheet(null); setNotice('SIP deleted. Instalments already added stay.') }
   async function onConfirmRun(run: SipRun, amount?: number) { await confirmSipRun(run.id, amount); const n = await runSips(); setNotice(n ? `SIP confirmed. Units added to ${run.fundName}.` : 'SIP confirmed. Units are added once that day’s NAV is published.') }
   async function onSkipRun(run: SipRun) { await undoSipRun(run.id); await refresh(); setNotice(`Marked ${run.fundName} SIP as skipped this month.`) }
+  /** Fetches the latest closing prices for your stocks and ETFs. */
+  const refreshStocks = useCallback(async (manual: boolean) => {
+    const list = await db.holdings.toArray()
+    if (!list.length) return
+    setRefreshingStocks(true)
+    try {
+      const r = await refreshHoldingPrices(list)
+      await refresh(); setStocksAt(stocksChecked())
+      setStockNote([r.offline ? 'Couldn’t reach NSE or BSE; showing the last saved prices.' : '', r.notFound.length ? `No price found for ${r.notFound.join(', ')}.` : ''].filter(Boolean).join(' '))
+      if (manual) setNotice(r.offline ? 'Offline: showing the last saved prices.' : r.updated ? 'Prices updated.' : 'Prices are already up to date.')
+    } catch (e) {
+      setStockNote('Couldn’t update prices. Showing the last saved values.')
+      if (manual) setNotice(e instanceof Error ? e.message : 'Couldn’t update prices.')
+    } finally { setRefreshingStocks(false) }
+  }, [refresh])
+  useEffect(() => {
+    if (!loaded || !holdings.length) return
+    if (stockPricesDue()) void refreshStocks(false)
+    const onShow = () => { if (document.visibilityState === 'visible' && stockPricesDue()) void refreshStocks(false) }
+    document.addEventListener('visibilitychange', onShow)
+    return () => document.removeEventListener('visibilitychange', onShow)
+  }, [loaded, holdings.length, refreshStocks])
+  async function onSaveHolding(h: Holding, isNew: boolean, purchase?: { method: string; date: string; price: string }) {
+    if (isNew && purchase) {
+      // A new purchase: start from nothing and record the buy, so your cash moves by what you paid.
+      await saveHolding({ ...h, qty: '0', invested: 0 })
+      try { await recordTrade({ holdingId: h.id, side: 'buy', date: purchase.date, qty: h.qty, price: purchase.price, charges: 0, method: purchase.method }) }
+      catch (e) { await deleteHolding(h.id, 'delete-history'); throw e }
+    } else await saveHolding(h)
+    await refresh(); setSheet(null); setNotice(isNew ? `${h.symbol} added.` : `${h.symbol} updated.`)
+  }
   async function onDeleteFund(id: string) { await deleteFund(id); await refresh(); setSheet(null); setNotice('Fund removed.') }
 
   async function refreshApp() { setNotice('Checking for a new version…'); await updateApp() }
@@ -175,18 +218,18 @@ export default function App() {
           </div>
         </header>
         <div className="content">
-          {page === 'Overview' && <Overview entries={entries} groups={groups} groupMap={groupMap} goals={goals} bills={bills} salary={salary} snapshot={snapshot} openingCash={settings.openingCash} sipRuns={sipRuns} onConfirmSips={() => setSheet({ type: 'sipConfirm' })}
-            onAdd={() => addEntry()} onOpenEntry={e => setSheet({ type: 'entry', initial: e })} onSettle={e => setSheet({ type: 'settle', entry: e })} onOpenGroup={openGroupView} onAddToGroup={id => addEntry({ kind: 'expense', groupId: id })} onNewGroup={() => setSheet({ type: 'group' })}
+          {page === 'Overview' && <Overview entries={entries} groups={groups} groupMap={groupMap} goals={goals} bills={bills} salary={salary} snapshot={snapshot} openingCash={settings.openingCash} sipRuns={sipRuns} trades={trades} onConfirmSips={() => setSheet({ type: 'sipConfirm' })}
+            onAdd={() => addEntry()} onOpenEntry={openEntry} onSettle={e => setSheet({ type: 'settle', entry: e })} onOpenGroup={openGroupView} onAddToGroup={id => addEntry({ kind: 'expense', groupId: id })} onNewGroup={() => setSheet({ type: 'group' })}
             onRecordSalary={() => void recordSalary()} onEditSalary={() => setSheet({ type: 'salary' })} onNewGoal={() => setSheet({ type: 'goal' })} onGo={go} onExplore={explore} />}
           {page === 'Activity' && (openGroup
             ? <GroupView group={openGroup} entries={entries.filter(e => e.groupId === openGroup.id)} allEntries={entries} groups={groupMap} onBack={() => setOpenGroupId(null)} onAdd={() => addEntry({ kind: 'expense', groupId: openGroup.id })} onEdit={() => setSheet({ type: 'group', initial: openGroup })}
-              onOpenEntry={e => setSheet({ type: 'entry', initial: e })} onSettle={e => setSheet({ type: 'settle', entry: e })} onToggleClosed={async () => { await saveGroup({ ...openGroup, closed: !openGroup.closed }); await refresh(); setNotice(openGroup.closed ? 'Group reopened.' : 'Group marked finished.') }}
+              onOpenEntry={openEntry} onSettle={e => setSheet({ type: 'settle', entry: e })} onToggleClosed={async () => { await saveGroup({ ...openGroup, closed: !openGroup.closed }); await refresh(); setNotice(openGroup.closed ? 'Group reopened.' : 'Group marked finished.') }}
               onDelete={async mode => { await deleteGroup(openGroup.id, mode); setOpenGroupId(null); await refresh(); setNotice(mode === 'delete-entries' ? 'Group and its expenses deleted.' : 'Group deleted. Its expenses are kept.') }} />
-            : <ActivityPage entries={entries} sipRuns={sipRuns} onOpenRun={r => setSheet({ type: 'sipRun', run: r })} groups={groups} groupMap={groupMap} onOpenEntry={e => setSheet({ type: 'entry', initial: e })} onSettle={e => setSheet({ type: 'settle', entry: e })} onOpenGroup={openGroupView} onNewGroup={() => setSheet({ type: 'group' })} onAdd={() => addEntry()} />)}
-          {page === 'Insights' && <Insights entries={entries} sipRuns={sipRuns} groups={groups} groupMap={groupMap} methods={methods} filters={filters} setFilters={setFilters} today={todayISO()} onOpenEntry={e => setSheet({ type: 'entry', initial: e })} />}
+            : <ActivityPage entries={entries} sipRuns={sipRuns} onOpenRun={r => setSheet({ type: 'sipRun', run: r })} trades={trades} onOpenTrade={t => setSheet({ type: 'trade', trade: t })} groups={groups} groupMap={groupMap} onOpenEntry={openEntry} onSettle={e => setSheet({ type: 'settle', entry: e })} onOpenGroup={openGroupView} onNewGroup={() => setSheet({ type: 'group' })} onAdd={() => addEntry()} />)}
+          {page === 'Insights' && <Insights entries={entries} sipRuns={sipRuns} trades={trades} groups={groups} groupMap={groupMap} methods={methods} filters={filters} setFilters={setFilters} today={todayISO()} onOpenEntry={openEntry} />}
           {page === 'Goals' && <GoalsPage goals={goals} onNew={() => setSheet({ type: 'goal' })} onAllocate={g => setSheet({ type: 'allocate', goal: g })} onEdit={g => setSheet({ type: 'goal', initial: g })} />}
           {page === 'Bills' && <BillsPage bills={bills} onNew={() => setSheet({ type: 'bill' })} onRecord={b => void recordBill(b)} onEdit={b => setSheet({ type: 'bill', initial: b })} onDelete={b => setSheet({ type: 'deleteBill', bill: b })} />}
-          {page === 'Investments' && <InvestmentsPage funds={funds} sips={sips} sipRuns={sipRuns} today={todayISO()} onAddSip={() => setSheet({ type: 'sip' })} onEditSip={s => setSheet({ type: 'sip', initial: s })} onOpenRun={r => setSheet({ type: 'sipRun', run: r })} onConfirmSips={() => setSheet({ type: 'sipConfirm' })} onEditInvested={() => setSheet({ type: 'invested' })} ask={!!settings.sipAsk} other={settings.investmentValue || 0} refreshing={refreshingNav} checkedAt={checkedAt} priceNote={priceNote} onRefresh={() => void refreshPrices(true)} onAddFund={() => setSheet({ type: 'fund' })} onEditFund={f => setSheet({ type: 'fund', initial: f })} onEditOther={() => setSheet({ type: 'investment' })} />}
+          {page === 'Investments' && <InvestmentsPage funds={funds} sips={sips} sipRuns={sipRuns} today={todayISO()} onAddSip={() => setSheet({ type: 'sip' })} onEditSip={s => setSheet({ type: 'sip', initial: s })} onOpenRun={r => setSheet({ type: 'sipRun', run: r })} onConfirmSips={() => setSheet({ type: 'sipConfirm' })} onEditInvested={() => setSheet({ type: 'invested' })} ask={!!settings.sipAsk} market={{ holdings, trades, others, legacyOther: settings.investmentValue || 0, refreshing: refreshingStocks, checkedAt: stocksAt, priceNote: stockNote, onRefresh: () => void refreshStocks(true), onAddHolding: t => setSheet({ type: 'holding', holdingType: t }), onOpenHolding: h => setSheet({ type: 'holding', holdingType: h.type, initial: h }), onAddOther: () => setSheet({ type: 'other' }), onOpenOther: o => setSheet({ type: 'other', initial: o }) }} refreshing={refreshingNav} checkedAt={checkedAt} priceNote={priceNote} onRefresh={() => void refreshPrices(true)} onAddFund={() => setSheet({ type: 'fund' })} onEditFund={f => setSheet({ type: 'fund', initial: f })} />}
         </div>
       </main>
 
@@ -207,7 +250,20 @@ export default function App() {
       {sheet?.type === 'sipRun' && <SipRunSheet run={sheet.run} methods={methods} onClose={close} onSave={async patch => { if (sheet.run.confirmed) await editSipRun(sheet.run.id, patch); else await confirmSipRun(sheet.run.id, patch.amount); await runSips(); setSheet(null); setNotice('Instalment updated.') }} onUndo={async () => { await undoSipRun(sheet.run.id); await refresh(); setSheet(null); setNotice('Instalment removed. That month is marked skipped.') }} />}
       {sheet?.type === 'invested' && <InvestedSheet funds={funds} onClose={close} onSave={async a => { await setInvestedAmounts(a); await refresh(); setSheet(null); setNotice('Amounts invested saved.') }} />}
       {sheet?.type === 'sipConfirm' && (toConfirm.length ? <SipConfirmSheet runs={toConfirm} onClose={close} onConfirm={onConfirmRun} onSkip={onSkipRun} /> : null)}
-      {sheet?.type === 'investment' && <InvestmentForm value={settings.investmentValue || 0} onClose={close} onSave={async v => { await saveSettings({ investmentValue: v }); setSheet(null); setNotice('Other investments updated.') }} />}
+      {sheet?.type === 'holding' && <HoldingSheet key={sheet.initial?.id ?? 'new'} type={sheet.holdingType} initial={sheet.initial ? holdings.find(h => h.id === sheet.initial!.id) ?? sheet.initial : undefined} holdings={holdings} trades={trades} methods={methods} onClose={close}
+        onSave={(h, purchase) => onSaveHolding(h, !sheet.initial, purchase)} onDelete={async (id, mode) => { await deleteHolding(id, mode); await refresh(); setSheet(null); setNotice(mode === 'delete-history' ? 'Removed, with its purchases and sales undone.' : 'Removed. Its past purchases and sales stay.') }}
+        onTrade={(h, side) => setSheet({ type: 'trade', holdingId: h.id, side })} onOpenTrade={t => setSheet({ type: 'trade', trade: t })} />}
+      {sheet?.type === 'trade' && (() => {
+        const holding = holdings.find(h => h.id === (sheet.trade?.holdingId ?? sheet.holdingId))
+        const back = () => setSheet(holding ? { type: 'holding', holdingType: holding.type, initial: holding } : null)
+        return <TradeSheet key={sheet.trade?.id ?? `${sheet.holdingId}-${sheet.side}`} holding={holding} trade={sheet.trade} side={sheet.side} methods={methods} onClose={close}
+          onSave={async input => {
+            if (sheet.trade) await editTrade(sheet.trade.id, input); else await recordTrade({ ...input, holdingId: sheet.holdingId! })
+            await refresh(); back(); setNotice(sheet.trade ? 'Trade updated.' : input.side === 'buy' ? 'Purchase recorded.' : 'Sale recorded. Profit or loss added to your income.')
+          }}
+          onDelete={sheet.trade ? async () => { await deleteTrade(sheet.trade!.id); await refresh(); back(); setNotice('Trade removed. Holding, cash and income are back as before.') } : undefined} />
+      })()}
+      {sheet?.type === 'other' && <OtherSheet initial={sheet.initial} onClose={close} onSave={async o => { await saveOther(o); await refresh(); setSheet(null); setNotice(sheet.initial ? 'Investment updated.' : `${o.name.trim()} added.`) }} onDelete={async id => { await deleteOther(id); await refresh(); setSheet(null); setNotice('Investment removed.') }} />}
       {sheet?.type === 'settings' && <SettingsSheet settings={settings} onToggle={async patch => { await saveSettings(patch); if (patch.sipAsk === false) await runSips() }} onClose={close} onSave={async (o, m) => { await saveSettings({ openingCash: o, luxuryMultiplier: m }); setSheet(null); setNotice('Settings saved.') }} onExport={() => void downloadBackup()} onRestore={f => void uploadBackup(f)} onClear={() => setSheet({ type: 'clear' })} onRefresh={() => void refreshApp()} onCategories={() => setSheet({ type: 'customise' })} onSalary={() => setSheet({ type: 'salary' })} />}
       {sheet?.type === 'customise' && <CustomiseSheet categories={categories} hidden={hiddenCats} methods={methods} usage={usage} methodUsage={methodUsage} onClose={close}
         onAddCategory={(kind, name) => addCategory(kind, name)} onRenameCategory={(kind, from, to) => listChange(() => renameCategory(kind, from, to))} onRemoveCategory={(kind, name) => listChange(() => removeCategory(kind, name))} onRestoreCategory={(kind, name) => listChange(() => restoreCategory(kind, name))}

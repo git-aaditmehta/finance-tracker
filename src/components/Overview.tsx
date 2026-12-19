@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ArrowRight, Banknote, Check, ChevronLeft, ChevronRight, FolderOpen, Plus, Receipt, Target, Repeat } from 'lucide-react'
 import { addMonths, buildActivity, categoryBreakdown, categoryColors, monthEnd, monthLabel, monthOf, summarize, type Filters } from '../analytics'
-import { confirmedRuns, runsToConfirm, type SipRun } from '../sip'
+import { runsToConfirm, type SipRun } from '../sip'
+import { investFlows, type Trade } from '../stocks'
 import { cashHistory, isSettled, scaledProgress, type Bill, type Entry, type EntryKind, type ExpenseGroup, type Goal, type Salary } from '../model'
 import { EmptyState, EntryRow, GroupRow, ordinal, Segmented, ShareList, todayISO, useFmt } from '../ui'
 import { Donut, tooltipStyle } from './Charts'
@@ -10,7 +11,7 @@ import { Donut, tooltipStyle } from './Charts'
 interface Props {
   entries: Entry[]; groups: ExpenseGroup[]; groupMap: Map<string, ExpenseGroup>; goals: Goal[]; bills: Bill[]; salary?: Salary
   snapshot: { availableCash: number; netWorth: number; investmentValue: number }; openingCash: number
-  sipRuns: SipRun[]; onConfirmSips: () => void
+  sipRuns: SipRun[]; trades: Trade[]; onConfirmSips: () => void
   onAdd: () => void; onOpenEntry: (e: Entry) => void; onSettle: (e: Entry) => void; onOpenGroup: (id: string) => void; onAddToGroup: (id: string) => void; onNewGroup: () => void
   onRecordSalary: () => void; onEditSalary: () => void; onNewGoal: () => void; onGo: (page: 'Activity' | 'Bills' | 'Investments' | 'Goals') => void; onExplore: (patch: Partial<Filters>) => void
 }
@@ -32,10 +33,10 @@ export function Overview(p: Props) {
   const lastMonthCovered = p.entries.some(e => monthOf(e.date) === lastMonth)
   const spendChange = lastMonthCovered && then.expense > 0 ? (now.expense - then.expense) / then.expense : null
   // SIPs this month: investments, not spending. Only ones paid from cash change what's left.
-  const sipsNow = confirmedRuns(p.sipRuns).filter(r => monthOf(r.date) === thisMonth)
-  const investedNow = sipsNow.reduce((n, r) => n + r.amount, 0)
-  const investedCashNow = sipsNow.reduce((n, r) => n + (r.paidFrom !== null ? r.amount : 0), 0)
-  const leftNow = now.net - investedCashNow
+  const flowsNow = investFlows(p.sipRuns, p.trades, date => monthOf(date) === thisMonth)
+  const investedNow = flowsNow.invested
+  const investedCashNow = flowsNow.investedCash
+  const leftNow = now.net - investedCashNow + flowsNow.returned
   const toConfirm = runsToConfirm(p.sipRuns)
   const unpaid = p.entries.filter(e => e.status === 'unpaid')
   const expected = p.entries.filter(e => e.status === 'pending')
@@ -56,7 +57,7 @@ export function Overview(p: Props) {
   const recurring = p.bills.filter(b => b.active).reduce((n, b) => n + b.amount * (b.cadence === 'yearly' ? 1 / 12 : 1), 0)
   const salaryDue = p.salary && new Date().getDate() >= p.salary.day && (!p.salary.lastReceived || monthOf(p.salary.lastReceived) !== thisMonth)
   const nextGoal = [...p.goals].sort((a, b) => a.target - b.target).find(g => g.target > p.snapshot.availableCash)
-  const history = cashHistory(p.entries, p.openingCash, p.sipRuns)
+  const history = cashHistory(p.entries, p.openingCash, p.sipRuns, p.trades)
 
   return <div className="stack overview">
     {salaryDue && <section className="banner"><span className="banner-icon"><Banknote size={20} /></span><div><b>Salary day</b><p>{fmt(p.salary!.amount)} expected. Mark it once it lands.</p></div><button className="btn soft" onClick={p.onRecordSalary}><Check size={16} />Received</button></section>}
@@ -75,7 +76,7 @@ export function Overview(p: Props) {
           <div><span>Money in</span><b className="in">{fmt(now.income)}</b></div>
           <div><span>Money out</span><b>{fmt(now.expense)}</b></div>
           {investedNow > 0 && <div><span>Invested</span><b>{fmt(investedNow)}</b></div>}
-          {investedCashNow > 0
+          {investedCashNow > 0 || flowsNow.returned > 0
             ? <div><span>{leftNow >= 0 ? 'Left in cash' : 'Short in cash'}</span><b className={leftNow < 0 ? 'neg' : ''}>{fmt(Math.abs(leftNow))}</b></div>
             : <div><span>{now.net >= 0 ? 'Saved' : 'Overspent'}</span><b className={now.net < 0 ? 'neg' : ''}>{fmt(Math.abs(now.net))}</b></div>}
         </div>

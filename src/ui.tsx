@@ -53,6 +53,8 @@ export function EmptyState({ icon, title, copy, action, onAction }: { icon: Reac
 
 export function Money({ value, kind }: { value: number; kind?: Entry['kind'] }) {
   const fmt = useFmt()
+  // An income below zero (a loss on a share sale) reads as money out.
+  if (kind === 'income' && value < 0) return <span className="money neg">−{fmt(-value)}</span>
   return <span className={`money ${kind === 'income' ? 'in' : ''}`}>{kind ? (kind === 'income' ? '+' : '−') : ''}{fmt(value)}</span>
 }
 
@@ -89,7 +91,7 @@ export function ShareList({ items, color, onSelect, selected, limit, vs = 'befor
   const fmt = useFmt()
   const shown = limit ? items.slice(0, limit) : items
   return <ul className="share-list">{shown.map(item => {
-    const body = <><span className="share-top"><span className="share-name"><i className="dot" style={{ background: color(item.key) }} />{item.name}</span><span className="share-amt">{fmt(item.amount)}</span></span>
+    const body = <><span className="share-top"><span className="share-name"><i className="dot" style={{ background: color(item.key) }} />{item.name}</span><span className={`share-amt ${item.amount < 0 ? 'neg' : ''}`}>{item.amount < 0 ? `−${fmt(-item.amount)}` : fmt(item.amount)}</span></span>
       <span className="share-bar"><span style={{ width: `${Math.max(2, item.share * 100)}%`, background: color(item.key) }} /></span>
       <span className="share-meta"><span>{Math.round(item.share * 100)}%{item.count !== undefined && ` · ${item.count} entr${item.count === 1 ? 'y' : 'ies'}`}</span>{item.delta !== undefined && item.delta !== null && <span className={`delta ${item.delta > 0 ? 'up' : item.delta < 0 ? 'down' : ''}`}>{item.delta > 0 ? <TrendingUp size={13} /> : item.delta < 0 ? <TrendingDown size={13} /> : null}{item.delta === 0 ? `same as ${vs}` : `${item.delta > 0 ? '+' : '−'}${fmt(Math.abs(item.delta))} vs ${vs}`}</span>}</span></>
     return <li key={item.key}>{onSelect ? <button className={selected?.includes(item.key) ? 'on' : ''} aria-pressed={selected?.includes(item.key)} onClick={() => onSelect(item.key)}>{body}</button> : <div>{body}</div>}</li>

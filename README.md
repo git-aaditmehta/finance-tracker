@@ -35,6 +35,19 @@ Investments → **Add fund**: search by name or initials (“ppfc” finds Parag
 - NAVs come from AMFI’s official daily file (published each evening), fetched by the small server function `api/nav.ts` because AMFI doesn’t allow calls straight from a web page. If AMFI is down it falls back to mfapi.in. Only public price data passes through it; your holdings never leave the phone.
 - The full fund list (~14,000 schemes) is saved on the phone, so search works instantly and offline. Prices refresh automatically when you open the app (at most every 3 hours) or with the refresh button.
 
+## Stocks, ETFs and other investments
+
+Investments → **Others** has three tabs: **Stocks**, **ETFs** and **Other**. Mutual funds stay the main card above it.
+
+- **Prices:** the official end-of-day files from NSE (`sec_bhavdata_full`, plus `EQUITY_L` and the ETF list for names and ISINs) and BSE (the UDiFF bhavcopy, for shares not traded on NSE), fetched by `api/stocks.ts`. Value = quantity × latest closing price, exact to the paisa; the day's change uses the previous close. Prices update each evening after the exchanges publish, not during market hours.
+- **Search:** symbol (“reliance”, “m&m”, “l&t”), words or word starts (“tata cons”), initials (“hul”), what an ETF tracks (“gold”, “nifty 50”), one-letter typos and ISINs. Busier shares rank first when names tie.
+- **Adding:** enter quantity and average buy price from Dhan. “Paid from: Don't deduct” (the default) is for shares you already own; pick a payment method for a new purchase and it comes out of your cash.
+- **Buy more:** adds to the quantity and invested amount, so the average price updates. Paid from a method, or “Don't deduct”. Purchases are investments, never spending.
+- **Sell:** the whole amount received (after charges) goes into your cash through the method you pick. The cost of the shares sold is taken at your average price (selling everything returns exactly what was invested). Only the profit is income, as an entry in “Profit on shares”; a loss is “Loss on shares” and lowers income. Example: 10 bought at ₹1,000, all sold at ₹1,250 → ₹12,500 to cash, ₹2,500 income, net worth unchanged.
+- **Editing:** tap a holding to buy more, sell, or fix its numbers (a split or bonus; this doesn't move cash). Tap any purchase or sale (in the holding or in Activity) to change its date, quantity, price, charges or method, or remove it; the holding, cash and income follow. Changing a sale's price keeps its cost; changing its quantity works the cost out again.
+- **Removing a holding:** keep its past purchases and sales (cash and income keep them) or undo them too.
+- **Other:** named items at values you type (FD, PPF, gold, NPS…). The old single “other investments” amount becomes the first item on upgrade and when restoring an older backup, so net worth doesn't change.
+
 ## SIPs
 
 Investments → **Add SIP**: pick the fund, amount, day of the month and where it's paid from (any of your payment methods, or “Don't deduct”).
@@ -55,7 +68,7 @@ Investments → **Add SIP**: pick the fund, amount, day of the month and where i
 
 ## Data portability
 
-Use **Export my data** in the navigation to save a versioned JSON backup. It includes records, expense groups, settings, your mutual funds, SIPs and their instalments, the other-investments total, SIP settings, saved categories, and stored assets. **Restore from backup** replaces the local finance data with a validated supported backup. **Clear local data** removes all local finance records after a confirmation. Keep an export somewhere safe before clearing; this action cannot be undone.
+Use **Export my data** in the navigation to save a versioned JSON backup. It includes records, expense groups, settings, your mutual funds, SIPs and their instalments, stocks, ETFs, every purchase and sale, other investments, SIP settings, saved categories, and stored assets. **Restore from backup** replaces the local finance data with a validated supported backup. **Clear local data** removes all local finance records after a confirmation. Keep an export somewhere safe before clearing; this action cannot be undone.
 
 ## Checks
 

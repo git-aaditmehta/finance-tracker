@@ -170,10 +170,12 @@ export function categoryBreakdown(entries: Entry[], kind: EntryKind, groups: Map
     if (e.kind !== kind) continue
     const name = effectiveCategory(e, groups)
     const t = totals.get(name) ?? { amount: 0, count: 0 }
-    t.amount += e.amount; t.count++; sum += e.amount
+    t.amount += e.amount; t.count++
     totals.set(name, t)
   }
-  return [...totals].map(([name, t]) => ({ key: `${kind}:${name}`, name, amount: t.amount, count: t.count, share: sum ? t.amount / sum : 0 })).sort((a, b) => b.amount - a.amount)
+  // Shares are of the categories that add up above zero; a net loss (e.g. "Loss on shares") shows at 0%.
+  for (const t of totals.values()) if (t.amount > 0) sum += t.amount
+  return [...totals].map(([name, t]) => ({ key: `${kind}:${name}`, name, amount: t.amount, count: t.count, share: sum && t.amount > 0 ? t.amount / sum : 0 })).sort((a, b) => b.amount - a.amount)
 }
 /** Colour per category, fixed by all-time size so it stays put when filters change. */
 export function categoryColors(allEntries: Entry[], groups: Map<string, ExpenseGroup>) {

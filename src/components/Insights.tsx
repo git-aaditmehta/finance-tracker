@@ -5,7 +5,8 @@ import {
   monthLabel, monthlySeries, monthOf, NO_GROUP, NOT_SET, PERIOD_LABELS, periodRange, previousRange, shortDate, splitCategoryKey, summarize, type FacetKey, type Filters, type PeriodPreset, type StatusFilter
 } from '../analytics'
 import type { Entry, EntryKind, ExpenseGroup } from '../model'
-import { confirmedRuns, type SipRun } from '../sip'
+import type { SipRun } from '../sip'
+import { investFlows, type Trade } from '../stocks'
 import { Chip, EmptyState, EntryRow, ShareList, Sheet, useFmt } from '../ui'
 import { Donut, MonthlyBars } from './Charts'
 
@@ -18,7 +19,7 @@ const kindLabel = (k: EntryKind) => k === 'income' ? 'Money in' : 'Money out'
 const statusLabel = (s: StatusFilter) => s === 'settled' ? 'Paid & received' : 'Unpaid & expected'
 const pct = (n: number) => `${Math.round(n * 100)}%`
 
-export function Insights({ entries, sipRuns, groups, groupMap, methods, filters, setFilters, today, onOpenEntry }: { entries: Entry[]; sipRuns: SipRun[]; groups: ExpenseGroup[]; groupMap: Map<string, ExpenseGroup>; methods: string[]; filters: Filters; setFilters: (f: Filters) => void; today: string; onOpenEntry: (e: Entry) => void }) {
+export function Insights({ entries, sipRuns, trades, groups, groupMap, methods, filters, setFilters, today, onOpenEntry }: { entries: Entry[]; sipRuns: SipRun[]; trades: Trade[]; groups: ExpenseGroup[]; groupMap: Map<string, ExpenseGroup>; methods: string[]; filters: Filters; setFilters: (f: Filters) => void; today: string; onOpenEntry: (e: Entry) => void }) {
   const fmt = useFmt()
   const [facet, setFacet] = useState<Facet | null>(null)
   const [sort, setSort] = useState<Sort>('new')
@@ -58,10 +59,10 @@ export function Insights({ entries, sipRuns, groups, groupMap, methods, filters,
   // the view is narrowed to categories, groups, amounts, search or income only, which SIPs don't have.
   const range = periodRange(filters, today)
   const narrowed = filters.categories.length > 0 || filters.groups.length > 0 || !!filters.minAmount || !!filters.maxAmount || !!filters.search.trim() || (filters.kinds.length === 1 && filters.kinds[0] === 'income') || (filters.statuses.length === 1 && filters.statuses[0] === 'open')
-  const sipsInView = narrowed ? [] : confirmedRuns(sipRuns).filter(r => (!range || (r.date >= range.from && r.date <= range.to)) && (!filters.methods.length || filters.methods.includes(r.paidFrom ?? NOT_SET)))
-  const invested = sipsInView.reduce((n, r) => n + r.amount, 0)
-  const investedCash = sipsInView.reduce((n, r) => n + (r.paidFrom !== null ? r.amount : 0), 0)
-  const left = s.net - investedCash
+  // SIPs and share purchases are investments, kept out of spending; a sale's own money coming back isn't income.
+  const flows = narrowed ? { invested: 0, investedCash: 0, returned: 0, count: 0 } : investFlows(sipRuns, trades, (date, method) => (filters.period === 'months' ? !filters.months.length || filters.months.includes(monthOf(date)) : !range || (date >= range.from && date <= range.to)) && (!filters.methods.length || filters.methods.includes(method ?? NOT_SET)))
+  const { invested, investedCash, returned } = flows
+  const left = s.net - investedCash + returned
 
   // Pills for every applied filter, each removable on its own.
   const pills: { label: string; remove: () => void }[] = []
@@ -98,10 +99,10 @@ export function Insights({ entries, sipRuns, groups, groupMap, methods, filters,
       <div className="kpis">
         <Kpi label="Money in" value={fmt(s.income)} tone="in" delta={p ? change(s.income, p.income) : null} goodWhenUp />
         <Kpi label="Money out" value={fmt(s.expense)} tone="out" delta={p ? change(s.expense, p.expense) : null} />
-        {investedCash > 0
-          ? <Kpi label={left >= 0 ? 'Left in cash' : 'Short in cash'} value={fmt(Math.abs(left))} tone={left >= 0 ? 'in' : 'out'} sub={`after ${fmt(investedCash)} invested from cash`} />
+        {investedCash > 0 || returned > 0
+          ? <Kpi label={left >= 0 ? 'Left in cash' : 'Short in cash'} value={fmt(Math.abs(left))} tone={left >= 0 ? 'in' : 'out'} sub={[investedCash > 0 ? `after ${fmt(investedCash)} invested from cash` : '', returned > 0 ? `${fmt(returned)} back from sales` : ''].filter(Boolean).join(' · ')} />
           : <Kpi label={s.net >= 0 ? 'Saved' : 'Overspent'} value={fmt(Math.abs(s.net))} tone={s.net >= 0 ? 'in' : 'out'} sub={s.income === 0 ? 'No income in period' : s.net >= 0 ? `${pct(s.net / s.income)} of income` : `${pct(-s.net / s.income)} more than income`} />}
-        {invested > 0 && <Kpi label="Invested (SIPs)" value={fmt(invested)} sub={`${sipsInView.length} instalment${sipsInView.length === 1 ? '' : 's'} · not counted as spending`} />}
+        {invested > 0 && <Kpi label="Invested" value={fmt(invested)} sub={`${flows.count} ${flows.count === 1 ? 'SIP or purchase' : 'SIPs and purchases'} · not spending`} />}
         <Kpi label={cov && cov.months < 1 ? 'Spend pace / month' : 'Avg spend / month'} value={cov ? fmt(perRupee(s.expense / cov.months)) : '–'} sub={cov ? monthsNote(cov.months, cov.days) + since : undefined} />
         <Kpi label={cov && cov.months < 1 ? 'Income pace / month' : 'Avg income / month'} value={cov ? fmt(perRupee(s.income / cov.months)) : '–'} sub={cov ? monthsNote(cov.months, cov.days) + since : undefined} />
         <Kpi label="Avg spend / day" value={days ? fmt(perRupee(s.expense / days)) : '–'} sub={days ? `over ${days} day${days === 1 ? '' : 's'}${since}` : undefined} />

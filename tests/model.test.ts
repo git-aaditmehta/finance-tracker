@@ -7,7 +7,7 @@ const entries: Entry[] = [
  { id: '4', kind: 'expense', title: 'Unpaid bill', category: 'Bills', amount: 200000, date: '2026-01-03', status: 'unpaid' }
 ]
 describe('financial calculations', () => {
- it('counts only settled entries in cash and net worth', () => expect(calculateSnapshot(entries, 1000000, 2500000)).toEqual({ receivedIncome: 5000000, paidExpenses: 1500000, availableCash: 4500000, otherInvestments: 2500000, fundsValue: 0, investmentValue: 2500000, netWorth: 7000000 }))
+ it('counts only settled entries in cash and net worth', () => expect(calculateSnapshot(entries, 1000000, 2500000)).toEqual({ receivedIncome: 5000000, paidExpenses: 1500000, availableCash: 4500000, otherInvestments: 2500000, fundsValue: 0, marketValue: 0, investmentValue: 2500000, netWorth: 7000000 }))
  it('settles pending income and unpaid expenses once and updates net worth', () => {
   const pending = entries[1], unpaid = entries[3]
   const before = calculateSnapshot([pending, unpaid], 1000000, 2500000)

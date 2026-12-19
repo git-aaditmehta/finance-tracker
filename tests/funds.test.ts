@@ -198,7 +198,7 @@ describe('saving funds', () => {
   it('backs funds up and restores them', async () => {
     await saveFund(fund({ invested: 10000000, prevNav: '96.4442', prevNavDate: '2026-12-17' }))
     const backup = await exportBackup()
-    expect(backup.version).toBe(5)
+    expect(backup.version).toBe(6)
     expect(backup.funds).toHaveLength(1)
     await clearLocalData()
     await restoreBackup(JSON.parse(JSON.stringify(backup)))

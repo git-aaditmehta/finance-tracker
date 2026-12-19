@@ -1,11 +1,11 @@
 import 'fake-indexeddb/auto'
 import { afterEach, describe, expect, it } from 'vitest'
-import { applySipRun, clearLocalData, confirmSipRun, db, exportBackup, restoreBackup, saveEntry, saveFund, saveGoal, saveGroup, saveMonthlySalary, saveSip, syncSipRuns, updateSettings } from '../src/db'
+import { applySipRun, clearLocalData, confirmSipRun, db, exportBackup, recordTrade, restoreBackup, saveEntry, saveFund, saveGoal, saveGroup, saveHolding, saveMonthlySalary, saveOther, saveSip, syncSipRuns, updateSettings } from '../src/db'
 import { validateBackup } from '../src/model'
 
 /** Fills every part of the app, the way a real phone would be. */
 async function fillEverything() {
-  await updateSettings({ openingCash: 5000000, investmentValue: 2500000, luxuryMultiplier: 12, hiddenCategories: ['expense:Fun'], paymentMethods: ['UPI', 'HDFC bank', 'Cash'] })
+  await updateSettings({ openingCash: 5000000, investmentValue: 0, luxuryMultiplier: 12, hiddenCategories: ['expense:Fun'], paymentMethods: ['UPI', 'HDFC bank', 'Cash'] })
   await db.categories.add({ id: 'c1', kind: 'expense', name: 'Pet care' })
   await saveGroup({ id: 'g1', title: 'Goa trip', category: 'Travel', startDate: '2026-11-01', endDate: '2026-11-05', budget: 3000000, createdAt: '2026-11-01T00:00:00.000Z' })
   await saveEntry({ id: 'e1', kind: 'expense', title: 'Beach shack', category: 'Food', amount: 123450, date: '2026-11-02', status: 'paid', groupId: 'g1', paymentMethod: 'UPI', note: 'sunset' })
@@ -23,6 +23,12 @@ async function fillEverything() {
   await confirmSipRun('s1:2026-11'); await applySipRun('s1:2026-11', '95.8963', '2026-11-05')
   await confirmSipRun('s1:2026-12', 450000) // confirmed, waiting for NAV
   // s1:… none left unconfirmed; s2 starts on the 28th, so nothing due yet
+  await saveOther({ id: 'o1', name: 'Fixed deposit', value: 2500000, note: 'SBI, 7.1%', createdAt: '2026-12-01T00:00:00.000Z' })
+  await saveOther({ id: 'o2', name: 'Gold', value: 450050, createdAt: '2026-12-01T00:00:00.000Z' })
+  await saveHolding({ id: 'h1', type: 'stock', exchange: 'NSE', symbol: 'RELIANCE', isin: 'INE002A01018', name: 'Reliance Industries Limited', qty: '10', invested: 1000000, price: '1246.00', priceDate: '2026-12-18', prevPrice: '1244.00', createdAt: '2026-12-01T00:00:00.000Z' })
+  await saveHolding({ id: 'h2', type: 'etf', exchange: 'NSE', symbol: 'NIFTYBEES', isin: 'INF204KB14I2', name: 'Nippon India ETF Nifty BEES', qty: '100', invested: 2800000, price: '294.23', priceDate: '2026-12-18', createdAt: '2026-12-01T00:00:00.000Z' })
+  await recordTrade({ holdingId: 'h1', side: 'buy', date: '2026-12-10', qty: '5', price: '1200', charges: 2000, method: 'HDFC bank' })
+  await recordTrade({ holdingId: 'h1', side: 'sell', date: '2026-12-15', qty: '3', price: '1250', charges: 1500, method: 'HDFC bank' })
 }
 const strip = (b: Awaited<ReturnType<typeof exportBackup>>) => ({ ...b, exportedAt: '' })
 
@@ -32,8 +38,8 @@ describe('backup and restore of everything', () => {
   it('exports every store, and restoring gives back exactly the same data', async () => {
     await fillEverything()
     const first = await exportBackup()
-    expect(first.version).toBe(5)
-    expect(first.entries).toHaveLength(3)
+    expect(first.version).toBe(6)
+    expect(first.entries).toHaveLength(4) // 3 of yours + the sale's profit entry
     expect(first.groups).toHaveLength(1)
     expect(first.goals).toHaveLength(1)
     expect(first.bills).toHaveLength(1)
@@ -43,7 +49,11 @@ describe('backup and restore of everything', () => {
     expect(first.funds).toHaveLength(2)
     expect(first.sips).toHaveLength(2)
     expect(first.sipRuns!.map(r => [r.id, r.confirmed, r.applied])).toEqual(expect.arrayContaining([['s1:2026-11', true, true], ['s1:2026-12', true, false]]))
-    expect(first.settings).toMatchObject({ openingCash: 5000000, investmentValue: 2500000, hiddenCategories: ['expense:Fun'], paymentMethods: ['UPI', 'HDFC bank', 'Cash'] })
+    expect(first.holdings).toHaveLength(2)
+    expect(first.trades!.map(t => t.side)).toEqual(expect.arrayContaining(['buy', 'sell']))
+    expect(first.others!.map(o => o.name).sort()).toEqual(['Fixed deposit', 'Gold'])
+    expect(first.entries!.filter(e => e.tradeId)).toHaveLength(1)
+    expect(first.settings).toMatchObject({ openingCash: 5000000, investmentValue: 0, hiddenCategories: ['expense:Fun'], paymentMethods: ['UPI', 'HDFC bank', 'Cash'] })
 
     // Through a file and back, onto a phone with other data on it.
     const file = JSON.parse(JSON.stringify(first))
@@ -80,9 +90,11 @@ describe('backup and restore of everything', () => {
 
   it('still restores every older backup version', async () => {
     const base = { format: 'stillwell-backup', exportedAt: '', entries: [], salaries: [], bills: [], goals: [], settings: { currency: 'INR', locale: 'en-IN', openingCash: 0, luxuryMultiplier: 10, investmentValue: 100 }, assets: [] }
-    for (const b of [{ ...base, version: 1 }, { ...base, version: 2, categories: [] }, { ...base, version: 3, categories: [], groups: [] }, { ...base, version: 4, categories: [], groups: [], funds: [] }]) {
+    for (const b of [{ ...base, version: 1 }, { ...base, version: 2, categories: [] }, { ...base, version: 3, categories: [], groups: [] }, { ...base, version: 4, categories: [], groups: [], funds: [] }, { ...base, version: 5, categories: [], groups: [], funds: [], sips: [], sipRuns: [] }]) {
       await restoreBackup(b)
-      expect((await db.settings.get('main'))!.investmentValue).toBe(100)
+      // The old single amount becomes the first item of the other-investments list.
+      expect((await db.settings.get('main'))!.investmentValue).toBe(0)
+      expect((await db.others.toArray()).map(o => [o.name, o.value])).toEqual([['Other investments', 100]])
       expect(await db.sips.count()).toBe(0)
     }
   })

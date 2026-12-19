@@ -6,11 +6,13 @@ import { EmptyState, EntryRow, GroupRow, ordinal, Segmented, todayISO, useFmt } 
 import { monthlyNeeded } from './Forms'
 import { SipRow } from './Sips'
 import { confirmedRuns, type SipRun } from '../sip'
+import type { Trade } from '../stocks'
+import { TradeRow } from './Stocks'
 
 type View = 'all' | 'expense' | 'income' | 'groups' | 'open'
-type Row = ActivityItem | { type: 'sip'; run: SipRun; date: string }
+type Row = ActivityItem | { type: 'sip'; run: SipRun; date: string } | { type: 'trade'; trade: Trade; date: string }
 
-export function ActivityPage({ entries, sipRuns, onOpenRun, groups, groupMap, onOpenEntry, onSettle, onOpenGroup, onNewGroup, onAdd }: { entries: Entry[]; sipRuns: SipRun[]; onOpenRun: (r: SipRun) => void; groups: ExpenseGroup[]; groupMap: Map<string, ExpenseGroup>; onOpenEntry: (e: Entry) => void; onSettle: (e: Entry) => void; onOpenGroup: (id: string) => void; onNewGroup: () => void; onAdd: () => void }) {
+export function ActivityPage({ entries, sipRuns, onOpenRun, trades, onOpenTrade, groups, groupMap, onOpenEntry, onSettle, onOpenGroup, onNewGroup, onAdd }: { entries: Entry[]; sipRuns: SipRun[]; onOpenRun: (r: SipRun) => void; trades: Trade[]; onOpenTrade: (t: Trade) => void; groups: ExpenseGroup[]; groupMap: Map<string, ExpenseGroup>; onOpenEntry: (e: Entry) => void; onSettle: (e: Entry) => void; onOpenGroup: (id: string) => void; onNewGroup: () => void; onAdd: () => void }) {
   const fmt = useFmt()
   const [view, setView] = useState<View>('all')
   const [q, setQ] = useState('')
@@ -27,16 +29,18 @@ export function ActivityPage({ entries, sipRuns, onOpenRun, groups, groupMap, on
     }
     // Confirmed SIP instalments sit alongside; they're investments, not spending.
     const runs: Row[] = view === 'all' || view === 'expense' ? confirmedRuns(sipRuns).filter(r => !query || [r.fundName, 'sip', r.paidFrom ?? ''].some(t => t.toLowerCase().includes(query))).map(r => ({ type: 'sip' as const, run: r, date: r.date })) : []
-    const rows: Row[] = [...items, ...runs].sort((x, y) => y.date.localeCompare(x.date))
+    // Share purchases sit with them. A sale shows as its profit-or-loss entry, which is income.
+    const buys: Row[] = view === 'all' || view === 'expense' ? trades.filter(t => t.side === 'buy' && (!query || [t.name, t.symbol, 'bought', t.method ?? ''].some(x => x.toLowerCase().includes(query)))).map(t => ({ type: 'trade' as const, trade: t, date: t.date })) : []
+    const rows: Row[] = [...items, ...runs, ...buys].sort((x, y) => y.date.localeCompare(x.date))
     const byMonth = new Map<string, Row[]>()
     for (const item of rows) byMonth.set(monthOf(item.date), [...(byMonth.get(monthOf(item.date)) ?? []), item])
     return [...byMonth].map(([month, list]) => {
       let inn = 0, out = 0, invested = 0
       // Paid and received only, like your cash; the Unpaid view adds up what is still open.
-      for (const i of list) { if (i.type === 'sip') invested += i.run.amount; else if (i.type === 'group') out += view === 'open' ? i.total : i.settledTotal; else if (view === 'open' || isSettled(i.entry)) { if (i.entry.kind === 'income') inn += i.entry.amount; else out += i.entry.amount } }
+      for (const i of list) { if (i.type === 'sip') invested += i.run.amount; else if (i.type === 'trade') invested += i.trade.amount; else if (i.type === 'group') out += view === 'open' ? i.total : i.settledTotal; else if (view === 'open' || isSettled(i.entry)) { if (i.entry.kind === 'income') inn += i.entry.amount; else out += i.entry.amount } }
       return { month, list, inn, out, invested }
     })
-  }, [entries, sipRuns, groups, groupMap, view, q])
+  }, [entries, sipRuns, trades, groups, groupMap, view, q])
   const openCount = entries.filter(e => !isSettled(e)).length
 
   return <div className="stack">
@@ -47,7 +51,7 @@ export function ActivityPage({ entries, sipRuns, onOpenRun, groups, groupMap, on
     <div className="scroll-x"><Segmented label="Show" value={view} onChange={setView} options={[{ value: 'all', label: 'All' }, { value: 'expense', label: 'Out' }, { value: 'income', label: 'In' }, { value: 'groups', label: 'Groups' }, ...(openCount ? [{ value: 'open' as View, label: `Unpaid (${openCount})` }] : [])]} /></div>
     {sections.length ? sections.map(sec => <section className="card" key={sec.month}>
       <div className="month-head"><h2>{monthLabel(sec.month, 'long')}</h2><span><b className="in">+{fmt(sec.inn)}</b><b>−{fmt(sec.out)}</b>{sec.invested > 0 && <b className="muted">{fmt(sec.invested)} invested</b>}</span></div>
-      {sec.list.map(item => item.type === 'sip' ? <SipRow key={item.run.id} run={item.run} onOpen={onOpenRun} /> : item.type === 'entry'
+      {sec.list.map(item => item.type === 'sip' ? <SipRow key={item.run.id} run={item.run} onOpen={onOpenRun} /> : item.type === 'trade' ? <TradeRow key={item.trade.id} trade={item.trade} onOpen={onOpenTrade} /> : item.type === 'entry'
         ? <EntryRow key={item.entry.id} entry={item.entry} groups={groupMap} onOpen={onOpenEntry} onSettle={onSettle} />
         : <GroupRow key={`${item.group.id}-${sec.month}`} group={item.group} total={item.total} count={item.entries.length} openCount={item.openCount} partOf={item.groupCount > item.entries.length ? { count: item.groupCount, total: item.groupTotal } : undefined} onOpen={() => onOpenGroup(item.group.id)} />)}
     </section>)
