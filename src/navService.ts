@@ -1,5 +1,7 @@
 import { db } from './db'
+import { applySipRun, confirmSipRun, getSettings, syncSipRuns } from './db'
 import { amfiDate, buildIndex, isValidNav, parseAmfi, type FundIndex, type MutualFund } from './funds'
+import { navOnOrAfter } from './sip'
 
 /** How long the downloaded fund list counts as fresh for search. Prices refresh separately. */
 const LIST_FRESH_MS = 3 * 60 * 60 * 1000
@@ -38,9 +40,9 @@ export function cachedIndex() { return memo }
 type Point = { nav: string; date: string }
 
 /** Recent NAVs per scheme from the backup source, for the previous day's price. Empty on failure. */
-async function recentNavs(codes: number[]): Promise<Record<number, Point[]>> {
+async function recentNavs(codes: number[], from?: string): Promise<Record<number, Point[]>> {
   try {
-    const res = await fetch(`/api/nav?history=${codes.join(',')}`, { cache: 'no-store' })
+    const res = await fetch(`/api/nav?history=${[...new Set(codes)].join(',')}${from ? `&from=${from}` : ''}`, { cache: 'no-store' })
     if (!res.ok) return {}
     const body = await res.json() as { history?: Record<string, { date: string; nav: string }[]> }
     const out: Record<number, Point[]> = {}
@@ -92,6 +94,35 @@ export async function refreshFundPrices(funds: MutualFund[]): Promise<RefreshRes
   localStorage.setItem(CHECKED_KEY, String(Date.now()))
   const all = funds.map(f => next.find(n => n.id === f.id) ?? f)
   return { updated: next.length, navDate: all.reduce<string | null>((d, f) => !d || f.navDate > d ? f.navDate : d, null), notFound, offline: !!offline }
+}
+
+let sipLock: Promise<number> | null = null
+/**
+ * Adds SIP instalments that fell due and, once each one's NAV is published (the SIP date's,
+ * or the next business day's), adds its units to the fund. Returns how many got units.
+ */
+export function processSips(today: string): Promise<number> {
+  if (sipLock) return sipLock
+  sipLock = (async () => {
+    await syncSipRuns(today)
+    // Unless you asked to approve each one, instalments count as soon as their date arrives.
+    if (!(await getSettings()).sipAsk) for (const r of await db.sipRuns.toArray()) if (!r.confirmed) await confirmSipRun(r.id)
+    const pending = (await db.sipRuns.toArray()).filter(r => r.confirmed && !r.applied)
+    if (!pending.length) return 0
+    const funds = new Map((await db.funds.toArray()).map(f => [f.id, f]))
+    const codes = pending.map(r => funds.get(r.fundId)?.schemeCode).filter((c): c is number => !!c)
+    if (!codes.length) return 0
+    const earliest = pending.reduce((d, r) => r.date < d ? r.date : d, pending[0].date)
+    const history = await recentNavs(codes, earliest)
+    let applied = 0
+    for (const run of pending) {
+      const code = funds.get(run.fundId)?.schemeCode
+      const point = code ? navOnOrAfter(history[code] ?? [], run.date) : undefined
+      if (point && await applySipRun(run.id, point.nav, point.date)) applied++
+    }
+    return applied
+  })().finally(() => { sipLock = null })
+  return sipLock
 }
 
 /** True when prices haven't been checked in the last 3 hours. */

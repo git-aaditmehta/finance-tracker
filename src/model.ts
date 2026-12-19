@@ -1,4 +1,5 @@
 import { cleanUnits, isValidNav, type MutualFund } from './funds'
+import { validateSip, validRun, type Sip, type SipRun } from './sip'
 
 export type EntryKind = 'income' | 'expense'
 export type EntryStatus = 'received' | 'pending' | 'paid' | 'unpaid'
@@ -44,10 +45,14 @@ export interface Settings {
   hiddenCategories?: string[]
   /** Your payment methods, in display order. Missing means the defaults. */
   paymentMethods?: string[]
+  /** Ask “did it go through?” before adding each SIP instalment. Off: added automatically on its date. */
+  sipAsk?: boolean
+  /** Show skip, step-up, one-month change, pause/stop and start choice on SIPs. */
+  sipAdvanced?: boolean
 }
 export interface Asset { id: string; name: string; mimeType: string; data: Blob }
 export interface BackupAsset { id: string; name: string; mimeType: string; data: string }
-export interface FinanceBackup { format: 'stillwell-backup'; version: 1 | 2 | 3 | 4; exportedAt: string; entries: Entry[]; salaries: Salary[]; bills: Bill[]; goals: Goal[]; categories?: Category[]; groups?: ExpenseGroup[]; funds?: MutualFund[]; settings: Settings; assets: BackupAsset[] }
+export interface FinanceBackup { format: 'stillwell-backup'; version: 1 | 2 | 3 | 4 | 5; exportedAt: string; entries: Entry[]; salaries: Salary[]; bills: Bill[]; goals: Goal[]; categories?: Category[]; groups?: ExpenseGroup[]; funds?: MutualFund[]; sips?: Sip[]; sipRuns?: SipRun[]; settings: Settings; assets: BackupAsset[] }
 
 export const DEFAULT_SETTINGS: Settings = { currency: 'INR', locale: 'en-IN', openingCash: 0, luxuryMultiplier: 10, investmentValue: 0 }
 export const DEFAULT_CATEGORIES: Record<EntryKind, string[]> = {
@@ -76,11 +81,12 @@ export const isSettled = (entry: Entry) => entry.status === 'received' || entry.
  * Cash, investments and net worth. `otherInvestments` is the value you type in yourself;
  * `fundsValue` is your mutual funds at their latest NAV. Investments = both.
  */
-export function calculateSnapshot(entries: Entry[], openingCash: number, otherInvestments: number, fundsValue = 0) {
-  const investmentValue = otherInvestments + fundsValue
+export function calculateSnapshot(entries: Entry[], openingCash: number, otherInvestments: number, fundsValue = 0, sip: { cash: number; pending: number } = { cash: 0, pending: 0 }) {
+  // SIP instalments leave cash when paid from one of your methods; until their units arrive they count at cost.
+  const investmentValue = otherInvestments + fundsValue + sip.pending
   const receivedIncome = entries.filter(e => e.kind === 'income' && e.status === 'received').reduce((n, e) => n + e.amount, 0)
   const paidExpenses = entries.filter(e => e.kind === 'expense' && e.status === 'paid').reduce((n, e) => n + e.amount, 0)
-  const availableCash = openingCash + receivedIncome - paidExpenses
+  const availableCash = openingCash + receivedIncome - paidExpenses - sip.cash
   return { receivedIncome, paidExpenses, availableCash, otherInvestments, fundsValue, investmentValue, netWorth: availableCash + investmentValue }
 }
 export function settleEntry(entry: Entry, settledOn: string): Entry {
@@ -106,10 +112,11 @@ export function expenseBreakdown(entries: Entry[], month: string, groups?: Map<s
 }
 /** "Other" with a typed label becomes that label; "Other" left blank stays "Other". */
 export function categoryForEntry(selected: string, otherLabel: string) { return selected === 'Other' ? (otherLabel.trim() || 'Other') : selected }
-export function cashHistory(entries: Entry[], openingCash: number) {
+export function cashHistory(entries: Entry[], openingCash: number, sipRuns: SipRun[] = []) {
   const settled = entries.filter(isSettled)
   const byDate = new Map<string, number>()
   for (const entry of settled) byDate.set(entry.date, (byDate.get(entry.date) ?? 0) + (entry.kind === 'income' ? entry.amount : -entry.amount))
+  for (const run of sipRuns) if (run.confirmed && run.paidFrom !== null) byDate.set(run.date, (byDate.get(run.date) ?? 0) - run.amount)
   let balance = openingCash
   const points = [{ label: 'Opening', amount: balance }]
   for (const [date, change] of [...byDate].sort(([a], [b]) => a.localeCompare(b))) {
@@ -160,17 +167,23 @@ export function validFund(f: unknown): f is MutualFund {
 export function validateBackup(value: unknown): FinanceBackup {
   if (!value || typeof value !== 'object') throw new Error('This file is not a Stillwell backup.')
   const b = value as Partial<FinanceBackup>
-  if (b.format !== 'stillwell-backup' || (b.version !== 1 && b.version !== 2 && b.version !== 3 && b.version !== 4)) throw new Error('This backup format or version is not supported.')
+  if (b.format !== 'stillwell-backup' || (b.version !== 1 && b.version !== 2 && b.version !== 3 && b.version !== 4 && b.version !== 5)) throw new Error('This backup format or version is not supported.')
   for (const key of ['entries', 'salaries', 'bills', 'goals', 'assets'] as const) if (!Array.isArray(b[key])) throw new Error(`Backup is missing ${key}.`)
   if (!b.settings || typeof b.settings !== 'object') throw new Error('Backup is missing settings.')
   const settings = b.settings as Partial<Settings>
   if (typeof settings.currency !== 'string' || typeof settings.locale !== 'string' || !Number.isSafeInteger(settings.openingCash) || settings.openingCash! < 0 || !Number.isFinite(settings.luxuryMultiplier) || settings.luxuryMultiplier! < 1 || settings.luxuryMultiplier! > 100 || !Number.isSafeInteger(settings.investmentValue) || settings.investmentValue! < 0) throw new Error('Backup settings are incomplete or invalid.')
   const isStringList = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(x => typeof x === 'string'))
-  if (!isStringList(settings.hiddenCategories) || !isStringList(settings.paymentMethods)) throw new Error('Backup settings are incomplete or invalid.')
+  if (!isStringList(settings.hiddenCategories) || !isStringList(settings.paymentMethods) || ![undefined, true, false].includes(settings.sipAsk) || ![undefined, true, false].includes(settings.sipAdvanced)) throw new Error('Backup settings are incomplete or invalid.')
   const arrays = b as Partial<FinanceBackup>
   if (b.version !== 1 && !Array.isArray(arrays.categories)) throw new Error('Backup is missing categories.')
-  if ((b.version === 3 || b.version === 4) && !Array.isArray(arrays.groups)) throw new Error('Backup is missing groups.')
-  if (b.version === 4 && !Array.isArray(arrays.funds)) throw new Error('Backup is missing mutual funds.')
+  if (b.version >= 3 && !Array.isArray(arrays.groups)) throw new Error('Backup is missing groups.')
+  if (b.version >= 4 && !Array.isArray(arrays.funds)) throw new Error('Backup is missing mutual funds.')
+  if (b.version >= 5 && (!Array.isArray(arrays.sips) || !Array.isArray(arrays.sipRuns))) throw new Error('Backup is missing SIPs.')
+  if (arrays.sips?.some(s => !s || validateSip(s) !== null)) throw new Error('Backup contains an invalid SIP.')
+  const fundIds = new Set((arrays.funds ?? []).map(f => f.id))
+  if (arrays.sips?.some(s => !fundIds.has(s.fundId))) throw new Error('Backup contains a SIP for a fund that isn’t in it.')
+  if (new Set((arrays.funds ?? []).map(f => f.schemeCode)).size !== (arrays.funds ?? []).length) throw new Error('Backup lists the same fund twice.')
+  if (arrays.sipRuns?.some(r => !validRun(r))) throw new Error('Backup contains an invalid SIP instalment.')
   if (arrays.funds?.some(f => !validFund(f))) throw new Error('Backup contains an invalid mutual fund.')
   if (arrays.categories?.some(item => !item || typeof item.id !== 'string' || typeof item.name !== 'string' || !item.name.trim() || !['income', 'expense'].includes(item.kind))) throw new Error('Backup contains an invalid category.')
   if (arrays.groups?.some(item => !item || typeof item.id !== 'string' || typeof item.title !== 'string' || !item.title.trim() || typeof item.category !== 'string' || (item.budget !== undefined && (!Number.isSafeInteger(item.budget) || item.budget < 0)))) throw new Error('Backup contains an invalid group.')

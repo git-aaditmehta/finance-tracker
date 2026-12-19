@@ -107,7 +107,7 @@ export function InvestmentForm({ value, onSave, onClose }: { value: number; onSa
   </Sheet>
 }
 
-export function SettingsSheet({ settings, onSave, onExport, onRestore, onClear, onRefresh, onCategories, onSalary, onClose }: { settings: Settings; onSave: (openingCash: number, multiplier: number) => Promise<void>; onExport: () => void; onRestore: (f?: File) => void; onClear: () => void; onRefresh: () => void; onCategories: () => void; onSalary: () => void; onClose: () => void }) {
+export function SettingsSheet({ settings, onSave, onToggle, onExport, onRestore, onClear, onRefresh, onCategories, onSalary, onClose }: { settings: Settings; onSave: (openingCash: number, multiplier: number) => Promise<void>; onToggle: (patch: Partial<Settings>) => Promise<void>; onExport: () => void; onRestore: (f?: File) => void; onClear: () => void; onRefresh: () => void; onCategories: () => void; onSalary: () => void; onClose: () => void }) {
   const [opening, setOpening] = useState(String(settings.openingCash / 100)), [multiplier, setMultiplier] = useState(String(settings.luxuryMultiplier)), [err, setErr] = useState('')
   async function submit(e: FormEvent) { e.preventDefault(); const o = parse(opening), m = Number(multiplier); if (!Number.isFinite(o) || o < 0 || !(m >= 1 && m <= 100)) { setErr('Enter a starting cash of 0 or more, and a multiplier from 1 to 100.'); return } await onSave(rupeesToPaise(o), m) }
   return <Sheet title="Settings" onClose={onClose} footer={<SubmitFoot form="settings-form" label="Save settings" />}>
@@ -123,6 +123,11 @@ export function SettingsSheet({ settings, onSave, onExport, onRestore, onClear, 
       <button className="list-action" onClick={onSalary}><Banknote size={18} />Monthly salary</button>
     </div>
     <div className="settings-data">
+      <h3 className="card-title">SIP options</h3>
+      <Toggle label="Ask before adding each SIP" hint="Off: each instalment is added on its date. On: the app asks “did it go through?” first." on={!!settings.sipAsk} onChange={v => void onToggle({ sipAsk: v })} />
+      <Toggle label="Advanced SIP controls" hint="Skip a month, step up, change one month, pause or stop." on={!!settings.sipAdvanced} onChange={v => void onToggle({ sipAdvanced: v })} />
+    </div>
+    <div className="settings-data">
       <h3 className="card-title">Your data</h3>
       <p className="hint"><ShieldCheck size={15} /> Everything stays on this device. Export a backup now and then, and always before clearing data or switching phones.</p>
       <button className="list-action" onClick={onExport}><Download size={18} />Export backup</button>
@@ -131,6 +136,14 @@ export function SettingsSheet({ settings, onSave, onExport, onRestore, onClear, 
       <button className="list-action danger-text" onClick={onClear}><Trash2 size={18} />Clear all data on this device</button>
     </div>
   </Sheet>
+}
+
+/** An on/off switch row. */
+export function Toggle({ label, hint, on, onChange }: { label: string; hint?: string; on: boolean; onChange: (v: boolean) => void }) {
+  return <button type="button" role="switch" aria-checked={on} className="toggle-row" onClick={() => onChange(!on)}>
+    <span className="toggle-text"><b>{label}</b>{hint && <small>{hint}</small>}</span>
+    <span className={`switch ${on ? 'on' : ''}`} aria-hidden><span /></span>
+  </button>
 }
 
 export function AllocateSheet({ goal, available, onSave, onClose }: { goal: Goal; available: number; onSave: (paise: number) => Promise<void>; onClose: () => void }) {

@@ -35,6 +35,16 @@ Investments → **Add fund**: search by name or initials (“ppfc” finds Parag
 - NAVs come from AMFI’s official daily file (published each evening), fetched by the small server function `api/nav.ts` because AMFI doesn’t allow calls straight from a web page. If AMFI is down it falls back to mfapi.in. Only public price data passes through it; your holdings never leave the phone.
 - The full fund list (~14,000 schemes) is saved on the phone, so search works instantly and offline. Prices refresh automatically when you open the app (at most every 3 hours) or with the refresh button.
 
+## SIPs
+
+Investments → **Add SIP**: pick the fund, amount, day of the month and where it's paid from (any of your payment methods, or “Don't deduct”).
+
+- On each SIP date the instalment is added: units = (amount − 0.005% stamp duty) ÷ NAV of that day, or the next business day's if markets were shut, rounded to 3 decimals. Until that NAV is published the money counts at cost.
+- Paid from a method: it leaves your cash and shows in Activity as “Invested”. SIPs are never counted as spending; Home and Insights show them as **Invested**, and “Saved” becomes **Left in cash** (income − spending − invested from cash).
+- Settings → SIP options: **Ask before adding each SIP** (off by default) asks “did it go through?” before anything changes. **Advanced SIP controls** (off by default) adds skip a month, step-up from a month, one-month change, pause/stop and the start choice. Without it, changing the amount applies from the next instalment.
+- Tap any added instalment to fix its amount, units or source, or remove it (its units come out of the fund). You can always type the fund's units from Dhan; later instalments add on top.
+- Investments → tap **Invested** to enter every fund's amount invested in one sheet and see your returns.
+
 ## Insights rules
 
 - By default Insights counts only paid expenses and received income, so totals match money that actually moved. Use the Status filter to include unpaid and expected items.
@@ -45,7 +55,7 @@ Investments → **Add fund**: search by name or initials (“ppfc” finds Parag
 
 ## Data portability
 
-Use **Export my data** in the navigation to save a versioned JSON backup. It includes records, expense groups, settings, your mutual funds, the other-investments total, saved categories, and stored assets. **Restore from backup** replaces the local finance data with a validated supported backup. **Clear local data** removes all local finance records after a confirmation. Keep an export somewhere safe before clearing; this action cannot be undone.
+Use **Export my data** in the navigation to save a versioned JSON backup. It includes records, expense groups, settings, your mutual funds, SIPs and their instalments, the other-investments total, SIP settings, saved categories, and stored assets. **Restore from backup** replaces the local finance data with a validated supported backup. **Clear local data** removes all local finance records after a confirmation. Keep an export somewhere safe before clearing; this action cannot be undone.
 
 ## Checks
 

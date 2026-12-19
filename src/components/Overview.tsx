@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { ArrowRight, Banknote, Check, ChevronLeft, ChevronRight, FolderOpen, Plus, Receipt, Target } from 'lucide-react'
+import { ArrowRight, Banknote, Check, ChevronLeft, ChevronRight, FolderOpen, Plus, Receipt, Target, Repeat } from 'lucide-react'
 import { addMonths, buildActivity, categoryBreakdown, categoryColors, monthEnd, monthLabel, monthOf, summarize, type Filters } from '../analytics'
+import { confirmedRuns, runsToConfirm, type SipRun } from '../sip'
 import { cashHistory, isSettled, scaledProgress, type Bill, type Entry, type EntryKind, type ExpenseGroup, type Goal, type Salary } from '../model'
 import { EmptyState, EntryRow, GroupRow, ordinal, Segmented, ShareList, todayISO, useFmt } from '../ui'
 import { Donut, tooltipStyle } from './Charts'
@@ -9,6 +10,7 @@ import { Donut, tooltipStyle } from './Charts'
 interface Props {
   entries: Entry[]; groups: ExpenseGroup[]; groupMap: Map<string, ExpenseGroup>; goals: Goal[]; bills: Bill[]; salary?: Salary
   snapshot: { availableCash: number; netWorth: number; investmentValue: number }; openingCash: number
+  sipRuns: SipRun[]; onConfirmSips: () => void
   onAdd: () => void; onOpenEntry: (e: Entry) => void; onSettle: (e: Entry) => void; onOpenGroup: (id: string) => void; onAddToGroup: (id: string) => void; onNewGroup: () => void
   onRecordSalary: () => void; onEditSalary: () => void; onNewGoal: () => void; onGo: (page: 'Activity' | 'Bills' | 'Investments' | 'Goals') => void; onExplore: (patch: Partial<Filters>) => void
 }
@@ -29,6 +31,12 @@ export function Overview(p: Props) {
   // Last month counts as recorded once it has any entry.
   const lastMonthCovered = p.entries.some(e => monthOf(e.date) === lastMonth)
   const spendChange = lastMonthCovered && then.expense > 0 ? (now.expense - then.expense) / then.expense : null
+  // SIPs this month: investments, not spending. Only ones paid from cash change what's left.
+  const sipsNow = confirmedRuns(p.sipRuns).filter(r => monthOf(r.date) === thisMonth)
+  const investedNow = sipsNow.reduce((n, r) => n + r.amount, 0)
+  const investedCashNow = sipsNow.reduce((n, r) => n + (r.paidFrom !== null ? r.amount : 0), 0)
+  const leftNow = now.net - investedCashNow
+  const toConfirm = runsToConfirm(p.sipRuns)
   const unpaid = p.entries.filter(e => e.status === 'unpaid')
   const expected = p.entries.filter(e => e.status === 'pending')
 
@@ -48,7 +56,7 @@ export function Overview(p: Props) {
   const recurring = p.bills.filter(b => b.active).reduce((n, b) => n + b.amount * (b.cadence === 'yearly' ? 1 / 12 : 1), 0)
   const salaryDue = p.salary && new Date().getDate() >= p.salary.day && (!p.salary.lastReceived || monthOf(p.salary.lastReceived) !== thisMonth)
   const nextGoal = [...p.goals].sort((a, b) => a.target - b.target).find(g => g.target > p.snapshot.availableCash)
-  const history = cashHistory(p.entries, p.openingCash)
+  const history = cashHistory(p.entries, p.openingCash, p.sipRuns)
 
   return <div className="stack overview">
     {salaryDue && <section className="banner"><span className="banner-icon"><Banknote size={20} /></span><div><b>Salary day</b><p>{fmt(p.salary!.amount)} expected. Mark it once it lands.</p></div><button className="btn soft" onClick={p.onRecordSalary}><Check size={16} />Received</button></section>}
@@ -66,10 +74,14 @@ export function Overview(p: Props) {
         <div className="month-figs">
           <div><span>Money in</span><b className="in">{fmt(now.income)}</b></div>
           <div><span>Money out</span><b>{fmt(now.expense)}</b></div>
-          <div><span>{now.net >= 0 ? 'Saved' : 'Overspent'}</span><b className={now.net < 0 ? 'neg' : ''}>{fmt(Math.abs(now.net))}</b></div>
+          {investedNow > 0 && <div><span>Invested</span><b>{fmt(investedNow)}</b></div>}
+          {investedCashNow > 0
+            ? <div><span>{leftNow >= 0 ? 'Left in cash' : 'Short in cash'}</span><b className={leftNow < 0 ? 'neg' : ''}>{fmt(Math.abs(leftNow))}</b></div>
+            : <div><span>{now.net >= 0 ? 'Saved' : 'Overspent'}</span><b className={now.net < 0 ? 'neg' : ''}>{fmt(Math.abs(now.net))}</b></div>}
         </div>
         {now.income > 0 && <div className="spend-meter" aria-label={`Spent ${Math.round(now.expense / now.income * 100)}% of income`}><span style={{ width: `${Math.min(100, now.expense / now.income * 100)}%` }} className={now.expense > now.income ? 'over' : ''} /></div>}
         <p className="muted small">{spendChange === null ? 'Comparisons with last month appear once last month has entries.' : Math.abs(spendChange) < 0.05 ? 'Spending is on par with this point last month.' : `Spending is ${spendChange > 0 ? 'up' : 'down'} ${Math.round(Math.abs(spendChange) * 100)}% vs this point last month.`}</p>
+        {toConfirm.length > 0 && <button className="alert-line" onClick={p.onConfirmSips}><Repeat size={16} /><span>{toConfirm.length === 1 ? `Did your ${fmt(toConfirm[0].amount)} SIP in ${toConfirm[0].fundName} go through?` : `${toConfirm.length} SIP instalments to confirm`}</span></button>}
         {(unpaid.length > 0 || expected.length > 0) && <button className="alert-line" onClick={() => p.onGo('Activity')}><Receipt size={16} /><span>{unpaid.length > 0 && <span className="alert-part">{fmt(unpaid.reduce((n, e) => n + e.amount, 0))} to pay ({unpaid.length})</span>}{expected.length > 0 && <span className="alert-part">{fmt(expected.reduce((n, e) => n + e.amount, 0))} expected in ({expected.length})</span>}</span><ArrowRight size={15} /></button>}
       </section>
     </div>

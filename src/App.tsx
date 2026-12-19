@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Activity, CalendarDays, Check, ChartPie, Eye, EyeOff, House, LayoutGrid, Plus, Settings2, ShieldCheck, Target, TrendingUp, X } from 'lucide-react'
-import { addPaymentMethod, clearLocalData, db, deleteEntry, deleteFund, saveFund, deleteGroup, exportBackup, getSettings, movePaymentMethod, removeCategory, removePaymentMethod, renameCategory, renamePaymentMethod, restoreBackup, restoreCategory, saveEntry, saveGoal, saveGroup, saveMonthlySalary, updateSettings } from './db'
+import { addPaymentMethod, clearLocalData, confirmSipRun, db, deleteEntry, deleteFund, deleteSip, editSipRun, saveFund, saveSip, setInvestedAmounts, undoSipRun, deleteGroup, exportBackup, getSettings, movePaymentMethod, removeCategory, removePaymentMethod, renameCategory, renamePaymentMethod, restoreBackup, restoreCategory, saveEntry, saveGoal, saveGroup, saveMonthlySalary, updateSettings } from './db'
 import { calculateSnapshot, DEFAULT_SETTINGS, effectiveCategory, money, paymentMethodsOf, settleEntry, visibleCategories, type Bill, type Category, type Entry, type EntryKind, type ExpenseGroup, type Goal, type Salary, type Settings } from './model'
 import { DEFAULT_FILTERS, type Filters } from './analytics'
 import { FmtContext, newId, Sheet, todayISO } from './ui'
@@ -10,9 +10,11 @@ import { GroupForm, GroupView } from './components/Groups'
 import { Insights } from './components/Insights'
 import { Overview } from './components/Overview'
 import { ActivityPage, BillsPage, GoalsPage } from './components/Pages'
-import { FundForm, InvestmentsPage } from './components/Funds'
+import { FundForm, InvestedSheet, InvestmentsPage } from './components/Funds'
 import { fundTotals, type MutualFund } from './funds'
-import { lastChecked, pricesDue, refreshFundPrices } from './navService'
+import { lastChecked, pricesDue, processSips, refreshFundPrices } from './navService'
+import { runsToConfirm, sipCash, sipPending, type Sip, type SipRun } from './sip'
+import { SipConfirmSheet, SipForm, SipRunSheet } from './components/Sips'
 import { AllocateSheet, BillForm, Confirm, CustomiseSheet, GoalForm, InvestmentForm, SalaryForm, SettingsSheet, SettleSheet } from './components/Forms'
 
 type Page = 'Overview' | 'Activity' | 'Insights' | 'Goals' | 'Bills' | 'Investments'
@@ -21,6 +23,7 @@ type SheetState =
   | { type: 'group'; initial?: ExpenseGroup }
   | { type: 'goal'; initial?: Goal } | { type: 'salary' } | { type: 'customise' } | { type: 'removeSalary' } | { type: 'investment' } | { type: 'settings' } | { type: 'more' } | { type: 'clear' }
   | { type: 'bill'; initial?: Bill } | { type: 'fund'; initial?: MutualFund }
+  | { type: 'sip'; initial?: Sip; fundId?: string } | { type: 'sipRun'; run: SipRun } | { type: 'sipConfirm' } | { type: 'invested' }
   | { type: 'allocate'; goal: Goal } | { type: 'settle'; entry: Entry }
   | { type: 'deleteGoal'; goal: Goal } | { type: 'deleteBill'; bill: Bill }
 
@@ -39,6 +42,9 @@ export default function App() {
   const [salaries, setSalaries] = useState<Salary[]>([])
   const [categories, setCategories] = useState<Category[]>([])
   const [funds, setFunds] = useState<MutualFund[]>([])
+  const [sips, setSips] = useState<Sip[]>([])
+  const [sipRuns, setSipRuns] = useState<SipRun[]>([])
+  const [askedSips, setAskedSips] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [refreshingNav, setRefreshingNav] = useState(false)
   const [checkedAt, setCheckedAt] = useState<number | null>(() => lastChecked())
@@ -51,8 +57,8 @@ export default function App() {
   const [notice, setNotice] = useState('')
 
   const refresh = useCallback(async () => {
-    const [e, g, gl, b, s, c, f, st] = await Promise.all([db.entries.toArray(), db.groups.toArray(), db.goals.toArray(), db.bills.toArray(), db.salaries.toArray(), db.categories.toArray(), db.funds.toArray(), getSettings()])
-    setEntries(e.sort((a, b) => b.date.localeCompare(a.date))); setGroups(g); setGoals(gl); setBills(b); setSalaries(s); setCategories(c); setFunds(f); setSettings(st); setLoaded(true)
+    const [e, g, gl, b, s, c, f, sp, sr, st] = await Promise.all([db.entries.toArray(), db.groups.toArray(), db.goals.toArray(), db.bills.toArray(), db.salaries.toArray(), db.categories.toArray(), db.funds.toArray(), db.sips.toArray(), db.sipRuns.toArray(), getSettings()])
+    setEntries(e.sort((a, b) => b.date.localeCompare(a.date))); setGroups(g); setGoals(gl); setBills(b); setSalaries(s); setCategories(c); setFunds(f); setSips(sp); setSipRuns(sr); setSettings(st); setLoaded(true)
   }, [])
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(''), 3500); return () => clearTimeout(t) }, [notice])
@@ -61,7 +67,8 @@ export default function App() {
   const fmt = useCallback((n: number) => hidden ? '₹ ••••' : money(n, settings.currency, settings.locale), [hidden, settings.currency, settings.locale])
   const groupMap = useMemo(() => new Map(groups.map(g => [g.id, g])), [groups])
   const fundsValue = useMemo(() => fundTotals(funds).value, [funds])
-  const snapshot = useMemo(() => calculateSnapshot(entries, settings.openingCash, settings.investmentValue || 0, fundsValue), [entries, settings, fundsValue])
+  const snapshot = useMemo(() => calculateSnapshot(entries, settings.openingCash, settings.investmentValue || 0, fundsValue, { cash: sipCash(sipRuns), pending: sipPending(sipRuns) }), [entries, settings, fundsValue, sipRuns])
+  const toConfirm = useMemo(() => runsToConfirm(sipRuns), [sipRuns])
   const salary = salaries.find(s => s.active)
   const openGroup = openGroupId ? groupMap.get(openGroupId) : undefined
   const close = useCallback(() => setSheet(null), [])
@@ -119,7 +126,28 @@ export default function App() {
     document.addEventListener('visibilitychange', onShow)
     return () => document.removeEventListener('visibilitychange', onShow)
   }, [loaded, funds.length, refreshPrices])
-  async function onSaveFund(fund: MutualFund, isNew: boolean) { await saveFund(fund); await refresh(); setSheet(null); setNotice(isNew ? 'Fund added.' : 'Fund updated.'); if (isNew && !fund.prevNav) void refreshPrices(false) }
+  /** Adds SIP instalments that fell due and buys units for confirmed ones once their NAV is out. */
+  const runSips = useCallback(async () => { try { const n = await processSips(todayISO()); await refresh(); return n } catch { return 0 } }, [refresh])
+  useEffect(() => {
+    if (!loaded || !sips.length) return
+    void runSips()
+    const onShow = () => { if (document.visibilityState === 'visible') void runSips() }
+    document.addEventListener('visibilitychange', onShow)
+    return () => document.removeEventListener('visibilitychange', onShow)
+  }, [loaded, sips.length, runSips])
+  // Ask once per app visit when an instalment is waiting for your yes or no.
+  useEffect(() => { if (settings.sipAsk && toConfirm.length && !askedSips && !sheet) { setAskedSips(true); setSheet({ type: 'sipConfirm' }) } }, [settings.sipAsk, toConfirm.length, askedSips, sheet])
+  async function onSaveFund(fund: MutualFund, isNew: boolean, original?: MutualFund) {
+    // If you didn't touch the units, keep the live figure (a SIP may have added units while the sheet was open).
+    const live = original ? await db.funds.get(fund.id) : undefined
+    const next = live && original && fund.units === original.units ? { ...fund, units: live.units, invested: fund.invested === original.invested ? live.invested : fund.invested } : fund
+    if (next.invested === undefined) delete next.invested
+    await saveFund(next); await refresh(); setSheet(null); setNotice(isNew ? 'Fund added.' : 'Fund updated.'); if (isNew && !fund.prevNav) void refreshPrices(false)
+  }
+  async function onSaveSip(sip: Sip, isNew: boolean) { await saveSip(sip); setSheet(null); const n = await runSips(); setNotice(isNew ? (n ? 'SIP added, with its latest instalment.' : 'SIP added.') : 'SIP updated.') }
+  async function onDeleteSip(id: string) { await deleteSip(id); await refresh(); setSheet(null); setNotice('SIP deleted. Instalments already added stay.') }
+  async function onConfirmRun(run: SipRun, amount?: number) { await confirmSipRun(run.id, amount); const n = await runSips(); setNotice(n ? `SIP confirmed. Units added to ${run.fundName}.` : 'SIP confirmed. Units are added once that day’s NAV is published.') }
+  async function onSkipRun(run: SipRun) { await undoSipRun(run.id); await refresh(); setNotice(`Marked ${run.fundName} SIP as skipped this month.`) }
   async function onDeleteFund(id: string) { await deleteFund(id); await refresh(); setSheet(null); setNotice('Fund removed.') }
 
   async function refreshApp() { setNotice('Checking for a new version…'); await updateApp() }
@@ -147,18 +175,18 @@ export default function App() {
           </div>
         </header>
         <div className="content">
-          {page === 'Overview' && <Overview entries={entries} groups={groups} groupMap={groupMap} goals={goals} bills={bills} salary={salary} snapshot={snapshot} openingCash={settings.openingCash}
+          {page === 'Overview' && <Overview entries={entries} groups={groups} groupMap={groupMap} goals={goals} bills={bills} salary={salary} snapshot={snapshot} openingCash={settings.openingCash} sipRuns={sipRuns} onConfirmSips={() => setSheet({ type: 'sipConfirm' })}
             onAdd={() => addEntry()} onOpenEntry={e => setSheet({ type: 'entry', initial: e })} onSettle={e => setSheet({ type: 'settle', entry: e })} onOpenGroup={openGroupView} onAddToGroup={id => addEntry({ kind: 'expense', groupId: id })} onNewGroup={() => setSheet({ type: 'group' })}
             onRecordSalary={() => void recordSalary()} onEditSalary={() => setSheet({ type: 'salary' })} onNewGoal={() => setSheet({ type: 'goal' })} onGo={go} onExplore={explore} />}
           {page === 'Activity' && (openGroup
             ? <GroupView group={openGroup} entries={entries.filter(e => e.groupId === openGroup.id)} allEntries={entries} groups={groupMap} onBack={() => setOpenGroupId(null)} onAdd={() => addEntry({ kind: 'expense', groupId: openGroup.id })} onEdit={() => setSheet({ type: 'group', initial: openGroup })}
               onOpenEntry={e => setSheet({ type: 'entry', initial: e })} onSettle={e => setSheet({ type: 'settle', entry: e })} onToggleClosed={async () => { await saveGroup({ ...openGroup, closed: !openGroup.closed }); await refresh(); setNotice(openGroup.closed ? 'Group reopened.' : 'Group marked finished.') }}
               onDelete={async mode => { await deleteGroup(openGroup.id, mode); setOpenGroupId(null); await refresh(); setNotice(mode === 'delete-entries' ? 'Group and its expenses deleted.' : 'Group deleted. Its expenses are kept.') }} />
-            : <ActivityPage entries={entries} groups={groups} groupMap={groupMap} onOpenEntry={e => setSheet({ type: 'entry', initial: e })} onSettle={e => setSheet({ type: 'settle', entry: e })} onOpenGroup={openGroupView} onNewGroup={() => setSheet({ type: 'group' })} onAdd={() => addEntry()} />)}
-          {page === 'Insights' && <Insights entries={entries} groups={groups} groupMap={groupMap} methods={methods} filters={filters} setFilters={setFilters} today={todayISO()} onOpenEntry={e => setSheet({ type: 'entry', initial: e })} />}
+            : <ActivityPage entries={entries} sipRuns={sipRuns} onOpenRun={r => setSheet({ type: 'sipRun', run: r })} groups={groups} groupMap={groupMap} onOpenEntry={e => setSheet({ type: 'entry', initial: e })} onSettle={e => setSheet({ type: 'settle', entry: e })} onOpenGroup={openGroupView} onNewGroup={() => setSheet({ type: 'group' })} onAdd={() => addEntry()} />)}
+          {page === 'Insights' && <Insights entries={entries} sipRuns={sipRuns} groups={groups} groupMap={groupMap} methods={methods} filters={filters} setFilters={setFilters} today={todayISO()} onOpenEntry={e => setSheet({ type: 'entry', initial: e })} />}
           {page === 'Goals' && <GoalsPage goals={goals} onNew={() => setSheet({ type: 'goal' })} onAllocate={g => setSheet({ type: 'allocate', goal: g })} onEdit={g => setSheet({ type: 'goal', initial: g })} />}
           {page === 'Bills' && <BillsPage bills={bills} onNew={() => setSheet({ type: 'bill' })} onRecord={b => void recordBill(b)} onEdit={b => setSheet({ type: 'bill', initial: b })} onDelete={b => setSheet({ type: 'deleteBill', bill: b })} />}
-          {page === 'Investments' && <InvestmentsPage funds={funds} other={settings.investmentValue || 0} refreshing={refreshingNav} checkedAt={checkedAt} priceNote={priceNote} onRefresh={() => void refreshPrices(true)} onAddFund={() => setSheet({ type: 'fund' })} onEditFund={f => setSheet({ type: 'fund', initial: f })} onEditOther={() => setSheet({ type: 'investment' })} />}
+          {page === 'Investments' && <InvestmentsPage funds={funds} sips={sips} sipRuns={sipRuns} today={todayISO()} onAddSip={() => setSheet({ type: 'sip' })} onEditSip={s => setSheet({ type: 'sip', initial: s })} onOpenRun={r => setSheet({ type: 'sipRun', run: r })} onConfirmSips={() => setSheet({ type: 'sipConfirm' })} onEditInvested={() => setSheet({ type: 'invested' })} ask={!!settings.sipAsk} other={settings.investmentValue || 0} refreshing={refreshingNav} checkedAt={checkedAt} priceNote={priceNote} onRefresh={() => void refreshPrices(true)} onAddFund={() => setSheet({ type: 'fund' })} onEditFund={f => setSheet({ type: 'fund', initial: f })} onEditOther={() => setSheet({ type: 'investment' })} />}
         </div>
       </main>
 
@@ -174,9 +202,13 @@ export default function App() {
       {sheet?.type === 'goal' && <GoalForm initial={sheet.initial} multiplier={settings.luxuryMultiplier} unallocated={unallocated} onClose={close} onDelete={sheet.initial ? () => setSheet({ type: 'deleteGoal', goal: sheet.initial! }) : undefined} onSave={async (g, m) => { if (m) await saveSettings({ luxuryMultiplier: m }); await saveGoal(g); await refresh(); setSheet(null); setNotice(sheet.initial ? 'Goal updated.' : 'Goal created.') }} />}
       {sheet?.type === 'bill' && <BillForm initial={sheet.initial} categoryChoices={visibleCategories('expense', categories, hiddenCats)} onDelete={sheet.initial ? () => setSheet({ type: 'deleteBill', bill: sheet.initial! }) : undefined} onClose={close} onSave={async b => { await db.bills.put(b); await refresh(); setSheet(null); setNotice(sheet.initial ? 'Bill updated.' : 'Bill added.') }} />}
       {sheet?.type === 'salary' && <SalaryForm initial={salary} onRemove={() => setSheet({ type: 'removeSalary' })} onClose={close} onSave={async s => { await saveMonthlySalary(s); await refresh(); setSheet(null); setNotice('Salary saved.') }} />}
-      {sheet?.type === 'fund' && <FundForm initial={sheet.initial} held={funds} onClose={close} onSave={f => onSaveFund(f, !sheet.initial)} onDelete={onDeleteFund} />}
+      {sheet?.type === 'fund' && <FundForm initial={sheet.initial} held={funds} sip={sheet.initial ? sips.find(s => s.fundId === sheet.initial!.id) : undefined} onSip={sheet.initial ? () => { const s = sips.find(x => x.fundId === sheet.initial!.id); setSheet({ type: 'sip', initial: s, fundId: sheet.initial!.id }) } : undefined} onClose={close} onSave={f => onSaveFund(f, !sheet.initial, sheet.initial)} onDelete={onDeleteFund} />}
+      {sheet?.type === 'sip' && <SipForm advanced={!!settings.sipAdvanced} initial={sheet.initial} presetFund={sheet.fundId} funds={funds} methods={methods} runs={sipRuns} today={todayISO()} onClose={close} onSave={s => onSaveSip(s, !sheet.initial)} onDelete={onDeleteSip} onOpenRun={r => setSheet({ type: 'sipRun', run: r })} />}
+      {sheet?.type === 'sipRun' && <SipRunSheet run={sheet.run} methods={methods} onClose={close} onSave={async patch => { if (sheet.run.confirmed) await editSipRun(sheet.run.id, patch); else await confirmSipRun(sheet.run.id, patch.amount); await runSips(); setSheet(null); setNotice('Instalment updated.') }} onUndo={async () => { await undoSipRun(sheet.run.id); await refresh(); setSheet(null); setNotice('Instalment removed. That month is marked skipped.') }} />}
+      {sheet?.type === 'invested' && <InvestedSheet funds={funds} onClose={close} onSave={async a => { await setInvestedAmounts(a); await refresh(); setSheet(null); setNotice('Amounts invested saved.') }} />}
+      {sheet?.type === 'sipConfirm' && (toConfirm.length ? <SipConfirmSheet runs={toConfirm} onClose={close} onConfirm={onConfirmRun} onSkip={onSkipRun} /> : null)}
       {sheet?.type === 'investment' && <InvestmentForm value={settings.investmentValue || 0} onClose={close} onSave={async v => { await saveSettings({ investmentValue: v }); setSheet(null); setNotice('Other investments updated.') }} />}
-      {sheet?.type === 'settings' && <SettingsSheet settings={settings} onClose={close} onSave={async (o, m) => { await saveSettings({ openingCash: o, luxuryMultiplier: m }); setSheet(null); setNotice('Settings saved.') }} onExport={() => void downloadBackup()} onRestore={f => void uploadBackup(f)} onClear={() => setSheet({ type: 'clear' })} onRefresh={() => void refreshApp()} onCategories={() => setSheet({ type: 'customise' })} onSalary={() => setSheet({ type: 'salary' })} />}
+      {sheet?.type === 'settings' && <SettingsSheet settings={settings} onToggle={async patch => { await saveSettings(patch); if (patch.sipAsk === false) await runSips() }} onClose={close} onSave={async (o, m) => { await saveSettings({ openingCash: o, luxuryMultiplier: m }); setSheet(null); setNotice('Settings saved.') }} onExport={() => void downloadBackup()} onRestore={f => void uploadBackup(f)} onClear={() => setSheet({ type: 'clear' })} onRefresh={() => void refreshApp()} onCategories={() => setSheet({ type: 'customise' })} onSalary={() => setSheet({ type: 'salary' })} />}
       {sheet?.type === 'customise' && <CustomiseSheet categories={categories} hidden={hiddenCats} methods={methods} usage={usage} methodUsage={methodUsage} onClose={close}
         onAddCategory={(kind, name) => addCategory(kind, name)} onRenameCategory={(kind, from, to) => listChange(() => renameCategory(kind, from, to))} onRemoveCategory={(kind, name) => listChange(() => removeCategory(kind, name))} onRestoreCategory={(kind, name) => listChange(() => restoreCategory(kind, name))}
         onAddMethod={name => listChange(() => addPaymentMethod(name))} onRenameMethod={(from, to) => listChange(() => renamePaymentMethod(from, to))} onRemoveMethod={name => listChange(() => removePaymentMethod(name))} onMoveMethod={(name, by) => listChange(() => movePaymentMethod(name, by))} />}

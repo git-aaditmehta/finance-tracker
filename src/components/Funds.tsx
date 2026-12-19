@@ -1,10 +1,12 @@
 import { useDeferredValue, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Check, ChevronRight, LineChart, Pencil, Plus, RefreshCw, Search, Trash2, Wallet, X } from 'lucide-react'
+import { Check, ChevronRight, LineChart, Pencil, Plus, RefreshCw, Repeat, Search, Trash2, Wallet, X } from 'lucide-react'
 import { cleanUnits, fundTotals, fundType, fundValue, parseDecimal, planLabel, searchFunds, tidyNav, type FundIndex, type FundListing, type MutualFund } from '../funds'
 import { cachedIndex, getFundIndex } from '../navService'
 import { shortDate } from '../analytics'
 import { EmptyState, Sheet, ShareList, newId, useFmt } from '../ui'
 import { AmountInput, Err } from './Forms'
+import { SipCard, sipStatus } from './Sips'
+import { amountFor, monthKey, nextInstalment, sipPending, type Sip, type SipRun } from '../sip'
 
 const TYPE_ORDER = ['Equity', 'Debt', 'Hybrid', 'Index & ETF', 'Fund of funds', 'Solution oriented', 'Other']
 const TYPE_COLORS = ['#0a7a55', '#3d6cc4', '#e0782f', '#7a58cc', '#13a39b', '#c49412', '#9aa39c']
@@ -22,9 +24,10 @@ function Signed({ value, base, hideZero = false }: { value: number; base?: numbe
   return <span className={value > 0 ? 'in' : value < 0 ? 'neg' : 'muted'}>{value > 0 ? '+' : value < 0 ? '−' : ''}{fmt(Math.abs(value))}{base !== undefined && base > 0 && ` · ${pct(value, base)}`}</span>
 }
 
-export function InvestmentsPage({ funds, other, refreshing, checkedAt, priceNote, onRefresh, onAddFund, onEditFund, onEditOther }: {
-  funds: MutualFund[]; other: number; refreshing: boolean; checkedAt: number | null; priceNote: string
+export function InvestmentsPage({ funds, sips, sipRuns, today, other, refreshing, checkedAt, priceNote, onRefresh, onAddFund, onEditFund, onEditOther, onAddSip, onEditSip, onOpenRun, onConfirmSips, onEditInvested, ask }: {
+  funds: MutualFund[]; sips: Sip[]; sipRuns: SipRun[]; today: string; other: number; refreshing: boolean; checkedAt: number | null; priceNote: string
   onRefresh: () => void; onAddFund: () => void; onEditFund: (f: MutualFund) => void; onEditOther: () => void
+  onAddSip: () => void; onEditSip: (s: Sip) => void; onOpenRun: (r: SipRun) => void; onConfirmSips: () => void; onEditInvested: () => void; ask: boolean
 }) {
   const fmt = useFmt()
   const t = useMemo(() => fundTotals(funds), [funds])
@@ -34,14 +37,16 @@ export function InvestmentsPage({ funds, other, refreshing, checkedAt, priceNote
     for (const r of rows) { const k = fundType(r.f.category); m.set(k, (m.get(k) ?? 0) + r.value) }
     return [...m].sort((a, b) => b[1] - a[1]).map(([k, amount]) => ({ key: k, name: k, amount, share: t.value ? amount / t.value : 0 }))
   }, [rows, t.value])
-  const total = t.value + other
+  const pending = sipPending(sipRuns)
+  const total = t.value + pending + other
+  const sipByFund = new Map(sips.map(s => [s.fundId, s]))
 
   return <div className="stack">
     <section className="card invest-hero">
       <span className="muted small">Total investments</span>
       <strong className="invest-total">{fmt(total)}</strong>
       <div className="invest-split">
-        <div><span><i className="dot" style={{ background: '#0a7a55' }} />Mutual funds</span><b>{fmt(t.value)}</b></div>
+        <div><span><i className="dot" style={{ background: '#0a7a55' }} />Mutual funds</span><b>{fmt(t.value + pending)}</b></div>
         <div><span><i className="dot" style={{ background: '#9aa39c' }} />Other</span><b>{fmt(other)}</b></div>
       </div>
       <p className="hint">Both are added to your net worth.</p>
@@ -57,17 +62,18 @@ export function InvestmentsPage({ funds, other, refreshing, checkedAt, priceNote
       </div>
 
       {funds.length === 0
-        ? <EmptyState icon={<LineChart size={22} />} title="Add your mutual funds" copy="Search by name or initials (like “ppfc”), then copy the units and amount invested from Dhan. Values update every day from AMFI’s official NAVs." action="Add a fund" onAction={onAddFund} />
+        ? <EmptyState icon={<LineChart size={22} />} title="Add your mutual funds" copy="Search by name or initials (like “ppfc”) and enter your units from Dhan. Values update every day." action="Add a fund" onAction={onAddFund} />
         : <>
           <p className="nav-status" aria-live="polite">
             {refreshing ? 'Updating NAVs…' : <>NAV as of <b>{t.navDate ? shortDate(t.navDate) : '—'}</b>{checkedAt && <> · checked {ago(checkedAt)}</>}</>}
             {priceNote && !refreshing && <span className="warn-line">{priceNote}</span>}
+            {pending > 0 && <span className="block-line">Includes {fmt(pending)} of SIP money waiting for its NAV, counted at cost until the units arrive.</span>}
           </p>
           <div className="kpis">
             <div className="kpi"><span className="kpi-label">Current value</span><span className="kpi-value">{fmt(t.value)}</span></div>
-            <div className="kpi"><span className="kpi-label">Invested</span><span className="kpi-value">{t.withInvested ? fmt(t.invested) : '—'}</span>{t.withInvested > 0 && t.withInvested < funds.length && <small>for {t.withInvested} of {funds.length} funds</small>}</div>
-            <div className="kpi"><span className="kpi-label">Total gain</span><span className="kpi-value">{t.withInvested ? <Signed value={t.gain} /> : '—'}</span><small>{t.withInvested ? (t.invested > 0 ? `${pct(t.gain, t.invested)} on invested` : '') : 'Add amounts invested to see gain'}</small></div>
-            <div className="kpi"><span className="kpi-label">Latest day</span><span className="kpi-value">{t.withDayChange ? <Signed value={t.dayChange} /> : '—'}</span><small>{t.withDayChange ? `${pct(t.dayChange, t.dayBase)}${t.withDayChange < funds.length ? ` · ${t.withDayChange} of ${funds.length} funds` : ''}` : 'Shows after the next NAV update'}</small></div>
+            <button type="button" className="kpi kpi-tap" onClick={onEditInvested} aria-label="Enter amounts invested"><span className="kpi-label">Invested <Pencil size={13} /></span><span className="kpi-value">{t.withInvested ? fmt(t.invested) : '—'}</span><small>{t.withInvested === 0 ? 'Tap to add from Dhan' : t.withInvested < funds.length ? `for ${t.withInvested} of ${funds.length} funds · tap to add` : 'Tap to edit'}</small></button>
+            <button type="button" className="kpi kpi-tap" onClick={onEditInvested} aria-label="Returns: enter amounts invested"><span className="kpi-label">Total returns</span><span className="kpi-value">{t.withInvested ? <Signed value={t.gain} /> : '—'}</span><small>{t.withInvested ? (t.invested > 0 ? `${pct(t.gain, t.invested)} on invested` : '') : 'Add amounts invested to see returns'}</small></button>
+            <div className="kpi"><span className="kpi-label">1-day change</span><span className="kpi-value">{t.withDayChange ? <Signed value={t.dayChange} /> : '—'}</span><small>{t.withDayChange ? `${pct(t.dayChange, t.dayBase)}${t.withDayChange < funds.length ? ` · ${t.withDayChange} of ${funds.length} funds` : ''}` : 'Shows after the next NAV update'}</small></div>
           </div>
 
           <div className="fund-list">
@@ -78,10 +84,10 @@ export function InvestmentsPage({ funds, other, refreshing, checkedAt, priceNote
                 <button className="row-main" onClick={() => onEditFund(f)} aria-label={`Edit ${f.name}`}>
                   <span className="row-text">
                     <b>{f.name}</b>
-                    {planLabel(f) && <small>{planLabel(f)}</small>}
+                    {(planLabel(f) || sipByFund.get(f.id)) && <small>{planLabel(f)}{(() => { const s = sipByFund.get(f.id); if (!s) return null; const st = sipStatus(s, today); const n = nextInstalment(s, today); return <span className="tag live">SIP {fmt(amountFor(s, n?.month ?? monthKey(today)))}{st ? ` · ${st.toLowerCase()}` : ''}</span> })()}</small>}
                     <small>{unitsText(f.units)} units · NAV ₹{tidyNav(f.nav)}{behind > 3 && <span className="warn-text"> · from {longDate(f.navDate)}</span>}</small>
                   </span>
-                  <span className="fund-figs"><span className="money">{fmt(value)}</span>{gain !== null ? <small><Signed value={gain} base={f.invested} /></small> : <small className="muted">No invested amount</small>}</span>
+                  <span className="fund-figs"><span className="money">{fmt(value)}</span>{gain !== null ? <small><Signed value={gain} base={f.invested} /></small> : <small className="muted">Add invested amount</small>}</span>
                   <ChevronRight size={17} className="row-chevron" />
                 </button>
               </div>
@@ -89,20 +95,60 @@ export function InvestmentsPage({ funds, other, refreshing, checkedAt, priceNote
           </div>
 
           {split.length > 1 && <div className="fund-split"><h3 className="sub-title">Split by type</h3><ShareList items={split} color={typeColor} /></div>}
-          <p className="hint">Value = units × latest NAV from AMFI, published each evening after markets close. After a SIP or new purchase, edit the fund and copy the new units and amount invested from Dhan.</p>
+          <p className="hint">Value = units × latest NAV (updated every evening). SIPs add units on their own; tap a fund to fix its units any time.</p>
         </>}
     </section>
 
+    <SipCard sips={sips} funds={funds} runs={sipRuns} today={today} ask={ask} onAdd={onAddSip} onOpen={onEditSip} onOpenRun={onOpenRun} onConfirm={onConfirmSips} />
+
     <section className="card">
       <div className="card-head"><h2 className="card-title">Other investments</h2><button className="btn ghost small" onClick={onEditOther}><Pencil size={15} />Edit</button></div>
-      <div className="row other-row"><span className="row-icon in"><Wallet size={17} /></span><span className="row-text wrap"><b>{fmt(other)}</b><small>FDs, stocks, gold or anything else, as one total</small></span></div>
+      <div className="row other-row"><span className="row-icon in"><Wallet size={17} /></span><span className="row-text wrap"><b>{fmt(other)}</b><small>FDs, stocks, gold, anything else</small></span></div>
       {funds.length > 0 && other > 0 && <p className="hint">Don’t include your mutual funds here; they’re counted above.</p>}
     </section>
   </div>
 }
 
+/** Amount invested for every fund at once, with live returns, so you can copy them from Dhan in one go. */
+export function InvestedSheet({ funds, onSave, onClose }: { funds: MutualFund[]; onSave: (amounts: Record<string, number | undefined>) => Promise<void>; onClose: () => void }) {
+  const fmt = useFmt()
+  const sorted = useMemo(() => [...funds].sort((a, b) => fundValue(b.units, b.nav) - fundValue(a.units, a.nav)), [funds])
+  const [text, setText] = useState<Record<string, string>>(() => Object.fromEntries(funds.map(f => [f.id, f.invested !== undefined ? (f.invested / 100).toFixed(2).replace(/\.00$/, '') : ''])))
+  const [err, setErr] = useState('')
+  const [saving, setSaving] = useState(false)
+  const parsed = Object.fromEntries(sorted.map(f => { const v = text[f.id].replace(/[,\s]/g, ''); return [f.id, v === '' ? undefined : parseDecimal(v, 2)] })) as Record<string, bigint | null | undefined>
+  const bad = sorted.filter(f => parsed[f.id] === null)
+  let invested = 0, value = 0, counted = 0
+  for (const f of sorted) { const p = parsed[f.id]; if (typeof p === 'bigint') { invested += Number(p); value += fundValue(f.units, f.nav); counted++ } }
+  const gain = value - invested
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    if (bad.length) { setErr(`Check the amount for ${bad[0].name}: rupees with up to 2 decimals.`); return }
+    setSaving(true); setErr('')
+    try { await onSave(Object.fromEntries(sorted.map(f => { const p = parsed[f.id]; return [f.id, typeof p === 'bigint' ? Number(p) : undefined] }))) } catch (x) { setErr(x instanceof Error ? x.message : 'Couldn’t save.') } finally { setSaving(false) }
+  }
+  return <Sheet title="Amount invested" onClose={onClose} footer={<button type="submit" form="invested-form" className="btn primary grow" disabled={saving}><Check size={17} />Save amounts</button>}>
+    <form id="invested-form" className="form" onSubmit={submit} noValidate>
+      <p className="hint lead">Copy each fund’s “Invested” figure from Dhan. Leave a fund empty to skip it.</p>
+      {sorted.map(f => {
+        const p = parsed[f.id], v = fundValue(f.units, f.nav), g = typeof p === 'bigint' ? v - Number(p) : null
+        return <div className="invested-row" key={f.id}>
+          <div className="invested-name"><b>{f.name}</b><small>{planLabel(f) ? `${planLabel(f)} · ` : ''}Value {fmt(v)}</small></div>
+          <span className="amount-box small"><span aria-hidden>₹</span><input inputMode="decimal" value={text[f.id]} onChange={e => setText(t => ({ ...t, [f.id]: e.target.value }))} placeholder="Invested" aria-label={`Amount invested in ${f.name}`} /></span>
+          <small className="invested-gain">{p === null ? <span className="neg">Check this amount</span> : g !== null ? <Signed value={g} base={Number(p)} /> : <span className="muted">Not tracked</span>}</small>
+        </div>
+      })}
+      <div className="fund-preview">
+        <div><span>Invested{counted < sorted.length ? ` (${counted} of ${sorted.length})` : ''}</span><b>{fmt(invested)}</b></div>
+        <div><span>Total returns</span><b>{counted ? <Signed value={gain} /> : '—'}</b>{counted > 0 && invested > 0 && <small>{pct(gain, invested)}</small>}</div>
+      </div>
+      <Err text={err} />
+    </form>
+  </Sheet>
+}
+
 /** Add or edit a fund: find it by name or initials, then enter units and amount invested. */
-export function FundForm({ initial, held, onSave, onDelete, onClose }: { initial?: MutualFund; held: MutualFund[]; onSave: (f: MutualFund) => Promise<void>; onDelete?: (id: string) => Promise<void>; onClose: () => void }) {
+export function FundForm({ initial, held, sip, onSip, onSave, onDelete, onClose }: { initial?: MutualFund; held: MutualFund[]; sip?: Sip; onSip?: () => void; onSave: (f: MutualFund) => Promise<void>; onDelete?: (id: string) => Promise<void>; onClose: () => void }) {
   const fmt = useFmt()
   const fromFund = (f: MutualFund): FundListing => ({ code: f.schemeCode, name: f.name, plan: f.plan ?? '', option: f.option ?? '', nav: f.nav, date: f.navDate, house: f.house ?? '', category: f.category ?? '', structure: '' })
   const [picked, setPicked] = useState<FundListing | null>(initial ? fromFund(initial) : null)
@@ -172,7 +218,7 @@ export function FundForm({ initial, held, onSave, onDelete, onClose }: { initial
   }
 
   const footer = confirmDelete
-    ? <><span className="foot-note">Remove “{initial?.name}”?</span><button type="button" className="btn ghost" onClick={() => setConfirmDelete(false)}>Keep</button><button type="button" className="btn danger" onClick={() => void onDelete?.(initial!.id)}><Trash2 size={16} />Remove</button></>
+    ? <><span className="foot-note">Remove “{initial?.name}”{sip ? ' and its SIP' : ''}?</span><button type="button" className="btn ghost" onClick={() => setConfirmDelete(false)}>Keep</button><button type="button" className="btn danger" onClick={() => void onDelete?.(initial!.id)}><Trash2 size={16} />Remove</button></>
     : <>{initial && onDelete && <button type="button" className="btn ghost danger-text" onClick={() => setConfirmDelete(true)}><Trash2 size={16} />Remove</button>}<button type="submit" form="fund-form" className="btn primary grow" disabled={saving}><Check size={17} />{initial ? 'Save changes' : 'Add fund'}</button></>
 
   return <Sheet title={initial ? 'Edit fund' : 'Add a mutual fund'} onClose={onClose} footer={footer}>
@@ -182,13 +228,14 @@ export function FundForm({ initial, held, onSave, onDelete, onClose }: { initial
         <button type="button" className="link" onClick={() => { setPicked(null); setQuery('') }}>Change</button>
       </div>
       <label><span className="label">Units held</span><input autoFocus={!initial} inputMode="decimal" value={units} onChange={e => setUnits(e.target.value)} placeholder="e.g. 1234.567" aria-describedby="units-hint" /></label>
-      <p className="hint" id="units-hint">Copy it exactly as Dhan shows it, up to 4 decimals.</p>
+      <p className="hint" id="units-hint">Copy it exactly as Dhan shows it, up to 4 decimals. You can correct it any time; SIP instalments add on top of what you enter.</p>
       <AmountInput label="Amount invested (optional)" value={invested} onChange={setInvested} placeholder="e.g. 100000" />
       <p className="hint">Used for your gain. Leave empty if you don’t want to track it.</p>
       {value !== null && <div className="fund-preview">
         <div><span>Current value</span><b>{fmt(value)}</b></div>
         {gain !== null && <div><span>Gain</span><b><Signed value={gain} /></b>{Number(investedPaise) > 0 && <small>{pct(gain, Number(investedPaise))}</small>}</div>}
       </div>}
+      {initial && onSip && <button type="button" className="list-action" onClick={onSip}><Repeat size={18} />{sip ? `SIP: ${fmt(sip.amount)} on day ${sip.day}${sip.changes.length ? ' (with step-ups)' : ''} · edit` : 'Set up a SIP for this fund'}<ChevronRight size={16} className="row-chevron" /></button>}
       <Err text={err} />
     </form>
   </Sheet>

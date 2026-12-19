@@ -2,6 +2,7 @@ import Dexie, { type Table } from 'dexie'
 import type { Asset, Bill, Category, Entry, ExpenseGroup, FinanceBackup, Goal, Salary, Settings } from './model'
 import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS, paymentMethodsOf, validateBackup, validateEntry, validFund, type EntryKind } from './model'
 import { cleanUnits, type MutualFund } from './funds'
+import { addUnits, amountFor, dueMonths, sipDate, sipUnits, validateSip, type Sip, type SipRun } from './sip'
 
 class FinanceDatabase extends Dexie {
   entries!: Table<Entry, string>
@@ -13,6 +14,8 @@ class FinanceDatabase extends Dexie {
   settings!: Table<Settings & { id: string }, string>
   assets!: Table<Asset, string>
   funds!: Table<MutualFund, string>
+  sips!: Table<Sip, string>
+  sipRuns!: Table<SipRun, string>
   /** Downloaded public data (the AMFI fund list). Not part of backups. */
   cache!: Table<{ key: string; text: string; fetchedAt: number }, string>
   constructor() {
@@ -21,16 +24,19 @@ class FinanceDatabase extends Dexie {
     this.version(2).stores({ entries: 'id, kind, date, status', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', settings: 'id', assets: 'id' })
     this.version(3).stores({ entries: 'id, kind, date, status, groupId', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', groups: 'id, closed', settings: 'id', assets: 'id' })
     this.version(4).stores({ entries: 'id, kind, date, status, groupId', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', groups: 'id, closed', settings: 'id', assets: 'id', funds: 'id, schemeCode', cache: 'key' })
+    this.version(5).stores({ entries: 'id, kind, date, status, groupId', salaries: 'id, active', bills: 'id, active, dueDay', goals: 'id, kind', categories: 'id, kind, name', groups: 'id, closed', settings: 'id', assets: 'id', funds: 'id, schemeCode', cache: 'key', sips: 'id, fundId', sipRuns: 'id, sipId, fundId, date' })
   }
 }
 export const db = new FinanceDatabase()
-const allStores = () => [db.entries, db.salaries, db.bills, db.goals, db.categories, db.groups, db.funds, db.settings, db.assets]
+const allStores = () => [db.entries, db.salaries, db.bills, db.goals, db.categories, db.groups, db.funds, db.sips, db.sipRuns, db.settings, db.assets]
 
 /** Settings without the storage key, dropping list fields that were never set. */
 export function settingsOnly(s: Settings & { id?: string }): Settings {
   const out: Settings = { currency: s.currency, locale: s.locale, openingCash: s.openingCash, luxuryMultiplier: s.luxuryMultiplier, investmentValue: s.investmentValue }
   if (s.hiddenCategories) out.hiddenCategories = s.hiddenCategories
   if (s.paymentMethods) out.paymentMethods = s.paymentMethods
+  if (s.sipAsk !== undefined) out.sipAsk = s.sipAsk
+  if (s.sipAdvanced !== undefined) out.sipAdvanced = s.sipAdvanced
   return out
 }
 export async function updateSettings(patch: Partial<Settings>) {
@@ -42,16 +48,16 @@ export async function getSettings() { return await db.settings.get('main') ?? { 
 async function blobToBase64(blob: Blob) { const bytes = new Uint8Array(await blob.arrayBuffer()); let binary = ''; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(binary) }
 
 export async function exportBackup(): Promise<FinanceBackup> {
-  const [entries, salaries, bills, goals, categories, groups, funds, settings, assets] = await Promise.all([db.entries.toArray(), db.salaries.toArray(), db.bills.toArray(), db.goals.toArray(), db.categories.toArray(), db.groups.toArray(), db.funds.toArray(), getSettings(), db.assets.toArray()])
+  const [entries, salaries, bills, goals, categories, groups, funds, sips, sipRuns, settings, assets] = await Promise.all([db.entries.toArray(), db.salaries.toArray(), db.bills.toArray(), db.goals.toArray(), db.categories.toArray(), db.groups.toArray(), db.funds.toArray(), db.sips.toArray(), db.sipRuns.toArray(), getSettings(), db.assets.toArray()])
   const packedAssets = await Promise.all(assets.map(async asset => ({ id: asset.id, name: asset.name, mimeType: asset.mimeType, data: await blobToBase64(asset.data) })))
-  return { format: 'stillwell-backup', version: 4, exportedAt: new Date().toISOString(), entries, salaries, bills, goals, categories, groups, funds, settings: settingsOnly(settings), assets: packedAssets }
+  return { format: 'stillwell-backup', version: 5, exportedAt: new Date().toISOString(), entries, salaries, bills, goals, categories, groups, funds, sips, sipRuns, settings: settingsOnly(settings), assets: packedAssets }
 }
 export async function restoreBackup(input: unknown) {
   const backup = validateBackup(input)
   const assets = backup.assets.map(asset => ({ ...asset, data: new Blob([Uint8Array.from(atob(asset.data), c => c.charCodeAt(0))], { type: asset.mimeType }) }))
   await db.transaction('rw', allStores(), async () => {
     await Promise.all(allStores().map(store => store.clear()))
-    await Promise.all([db.entries.bulkPut(backup.entries), db.salaries.bulkPut(backup.salaries), db.bills.bulkPut(backup.bills), db.goals.bulkPut(backup.goals), db.categories.bulkPut(backup.categories ?? []), db.groups.bulkPut(backup.groups ?? []), db.funds.bulkPut(backup.funds ?? []), db.settings.put({ id: 'main', ...backup.settings }), db.assets.bulkPut(assets)])
+    await Promise.all([db.entries.bulkPut(backup.entries), db.salaries.bulkPut(backup.salaries), db.bills.bulkPut(backup.bills), db.goals.bulkPut(backup.goals), db.categories.bulkPut(backup.categories ?? []), db.groups.bulkPut(backup.groups ?? []), db.funds.bulkPut(backup.funds ?? []), db.sips.bulkPut(backup.sips ?? []), db.sipRuns.bulkPut(backup.sipRuns ?? []), db.settings.put({ id: 'main', ...backup.settings }), db.assets.bulkPut(assets)])
   })
 }
 export async function clearLocalData() { await db.transaction('rw', allStores(), async () => { await Promise.all(allStores().map(store => store.clear())) }) }
@@ -70,7 +76,158 @@ export async function saveFund(fund: MutualFund) {
     await db.funds.put(clean)
   })
 }
-export async function deleteFund(id: string) { await db.funds.delete(id) }
+/** Removes a fund, its SIPs and any of their instalments that never got units. Ones with units stay in your cash history. */
+/** Sets the amount invested for several funds at once (undefined = not tracked). Units are untouched. */
+export async function setInvestedAmounts(amounts: Record<string, number | undefined>) {
+  for (const v of Object.values(amounts)) if (v !== undefined && (!Number.isSafeInteger(v) || v < 0)) throw new Error('Enter valid amounts invested.')
+  await db.transaction('rw', db.funds, async () => {
+    for (const [id, invested] of Object.entries(amounts)) {
+      const fund = await db.funds.get(id)
+      if (!fund) continue
+      const next: MutualFund = { ...fund, updatedAt: new Date().toISOString() }
+      if (invested === undefined) delete next.invested; else next.invested = invested
+      await db.funds.put(next)
+    }
+  })
+}
+export async function deleteFund(id: string) {
+  await db.transaction('rw', [db.funds, db.sips, db.sipRuns], async () => {
+    await db.sipRuns.where('fundId').equals(id).filter(r => !r.applied).delete()
+    await db.sips.where('fundId').equals(id).delete()
+    await db.funds.delete(id)
+  })
+}
+
+/* ---------- SIPs ---------- */
+
+export async function saveSip(sip: Sip) {
+  const problem = validateSip(sip)
+  if (problem) throw new Error(problem)
+  if (!(await db.funds.get(sip.fundId))) throw new Error('Add the fund first, then its SIP.')
+  const clean: Sip = { ...sip, changes: [...sip.changes].sort((a, b) => a.from.localeCompare(b.from)) }
+  if (!clean.paused) { delete clean.paused; delete clean.pausedFrom }
+  if (clean.end === undefined) delete clean.end
+  await db.sips.put(clean)
+}
+/** Deletes a SIP. Confirmed instalments stay (their money left your cash; units still arrive); unconfirmed ones go. */
+export async function deleteSip(id: string) {
+  await db.transaction('rw', [db.sips, db.sipRuns], async () => {
+    await db.sipRuns.where('sipId').equals(id).filter(r => !r.confirmed).delete()
+    await db.sips.delete(id)
+  })
+}
+
+/** Takes an applied instalment's units and amount back out of its fund. */
+async function revertRun(run: SipRun) {
+  if (!run.applied || !run.units) return
+  const fund = await db.funds.get(run.fundId)
+  if (!fund) return
+  const units = addUnits(fund.units, run.units, -1)
+  if (!units) throw new Error(`Removing this instalment would leave ${fund.name} with no units. Edit the fund’s units instead.`)
+  const next = { ...fund, units }
+  if (fund.invested !== undefined) next.invested = Math.max(0, fund.invested - run.amount)
+  await db.funds.put(next)
+}
+
+/**
+ * Brings instalments in line with each SIP's schedule up to today: adds runs that fell due,
+ * updates the amount of ones still waiting for a NAV, and removes ones you skipped since.
+ */
+export async function syncSipRuns(today: string) {
+  await db.transaction('rw', [db.sips, db.sipRuns, db.funds], async () => {
+    const [sips, runs, funds] = await Promise.all([db.sips.toArray(), db.sipRuns.toArray(), db.funds.toArray()])
+    const fundById = new Map(funds.map(f => [f.id, f]))
+    for (const sip of sips) {
+      const fund = fundById.get(sip.fundId)
+      if (!fund) continue
+      const due = new Set(dueMonths(sip, today))
+      for (const run of runs.filter(r => r.sipId === sip.id)) {
+        if (due.has(run.month)) continue
+        // A month you skipped (or that is now outside the SIP) after it was added.
+        try { await revertRun(run); await db.sipRuns.delete(run.id) } catch { /* leave it; you can fix the fund's units by hand */ }
+      }
+      for (const month of due) {
+        const id = `${sip.id}:${month}`
+        const existing = runs.find(r => r.id === id)
+        const amount = amountFor(sip, month)
+        if (!existing) await db.sipRuns.put({ id, sipId: sip.id, fundId: sip.fundId, fundName: fund.name, month, date: sipDate(month, sip.day), amount, paidFrom: sip.paidFrom, confirmed: false, applied: false, createdAt: new Date().toISOString() })
+        else if (!existing.confirmed && (existing.amount !== amount || existing.date !== sipDate(month, sip.day) || existing.paidFrom !== sip.paidFrom)) await db.sipRuns.put({ ...existing, amount, date: sipDate(month, sip.day), paidFrom: sip.paidFrom })
+        else if (existing.confirmed && !existing.applied && (existing.amount !== amount || existing.date !== sipDate(month, sip.day))) await db.sipRuns.put({ ...existing, amount, date: sipDate(month, sip.day) })
+      }
+    }
+  })
+}
+
+/** You confirmed the instalment went through (optionally with the amount Dhan actually took). */
+export async function confirmSipRun(runId: string, amount?: number) {
+  if (amount !== undefined && (!Number.isSafeInteger(amount) || amount <= 0)) throw new Error('Enter the amount that was invested.')
+  await db.transaction('rw', [db.sipRuns, db.sips], async () => {
+    const run = await db.sipRuns.get(runId)
+    if (!run || run.confirmed) return
+    const next = { ...run, confirmed: true, amount: amount ?? run.amount }
+    await db.sipRuns.put(next)
+    const sip = await db.sips.get(run.sipId)
+    if (sip && amount !== undefined && amountFor(sip, run.month) !== amount) await db.sips.put({ ...sip, months: { ...sip.months, [run.month]: { ...sip.months[run.month], amount } } })
+  })
+}
+
+/** Adds an instalment's units (bought at `nav` on `navDate`) to its fund, once. */
+export async function applySipRun(runId: string, nav: string, navDate: string) {
+  return db.transaction('rw', [db.sipRuns, db.funds], async () => {
+    const run = await db.sipRuns.get(runId)
+    if (!run || !run.confirmed || run.applied || navDate < run.date) return false
+    const fund = await db.funds.get(run.fundId)
+    const units = sipUnits(run.amount, nav)
+    if (!fund || !units) return false
+    const total = addUnits(fund.units, units)
+    if (!total) return false
+    const next = { ...fund, units: total }
+    if (fund.invested !== undefined) next.invested = fund.invested + run.amount
+    await db.funds.put(next)
+    await db.sipRuns.put({ ...run, units, nav, navDate, applied: true })
+    return true
+  })
+}
+
+/** Changes a past instalment (amount, units or where it was paid from); the fund moves by the difference. */
+export async function editSipRun(runId: string, patch: { amount: number; units?: string; paidFrom: string | null }) {
+  if (!Number.isSafeInteger(patch.amount) || patch.amount <= 0) throw new Error('Enter the instalment amount.')
+  await db.transaction('rw', [db.sipRuns, db.funds, db.sips], async () => {
+    const run = await db.sipRuns.get(runId)
+    if (!run) throw new Error('This instalment no longer exists.')
+    const next: SipRun = { ...run, amount: patch.amount, paidFrom: patch.paidFrom }
+    if (run.applied) {
+      const units = patch.units !== undefined ? cleanUnits(patch.units) : run.units!
+      if (!units) throw new Error('Enter the units bought, up to 4 decimals.')
+      const fund = await db.funds.get(run.fundId)
+      if (fund) {
+        const withoutOld = addUnits(fund.units, run.units!, -1) ?? '0'
+        const total = withoutOld === '0' ? units : addUnits(withoutOld, units)
+        if (!total) throw new Error('The fund would be left with no units.')
+        const f = { ...fund, units: total }
+        if (fund.invested !== undefined) f.invested = Math.max(0, fund.invested - run.amount + patch.amount)
+        await db.funds.put(f)
+      }
+      next.units = units
+    }
+    await db.sipRuns.put(next)
+    // Keep the schedule in step so the next sync doesn't undo the change.
+    const sip = await db.sips.get(run.sipId)
+    if (sip && amountFor(sip, run.month) !== patch.amount) await db.sips.put({ ...sip, months: { ...sip.months, [run.month]: { ...sip.months[run.month], amount: patch.amount } } })
+  })
+}
+
+/** Removes a past instalment: its units come out of the fund and its month is marked skipped. */
+export async function undoSipRun(runId: string) {
+  await db.transaction('rw', [db.sipRuns, db.funds, db.sips], async () => {
+    const run = await db.sipRuns.get(runId)
+    if (!run) return
+    await revertRun(run)
+    await db.sipRuns.delete(runId)
+    const sip = await db.sips.get(run.sipId)
+    if (sip) await db.sips.put({ ...sip, months: { ...sip.months, [run.month]: { skip: true } } })
+  })
+}
 
 export async function saveMonthlySalary(salary: Salary) {
   if (!salary.id || !salary.title.trim() || !Number.isSafeInteger(salary.amount) || salary.amount <= 0 || !Number.isInteger(salary.day) || salary.day < 1 || salary.day > 31) throw new Error('Enter a salary amount and a valid day of the month.')

@@ -452,3 +452,46 @@ input[type=date] { appearance: none; -webkit-appearance: none; display: flex; al
 .fund-preview b { display: flex; align-items: center; gap: 4px; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; flex-wrap: wrap }
 .fund-list .row-text small { white-space: normal }
 .fund-figs small.muted { font-weight: 500 }
+
+/* SIPs */
+.block-line { display: block; margin-top: 2px }
+.sip-waiting { display: grid; gap: 6px; margin-top: 8px; font-size: 13px }
+.sip-waiting .link { text-align: left; font-weight: 500; color: var(--ink-2) }
+.sip-months, .sip-history { list-style: none; margin: 0; padding: 0 }
+.sip-months li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 52px; border-top: 1px solid var(--line-2) }
+.sip-months li:first-child, .sip-history li:first-child { border-top: 0 }
+.sip-months li > span:first-child { display: grid; gap: 1px; min-width: 0 }
+.sip-months small, .sip-history small { font-size: 12.5px; color: var(--muted) }
+.sip-months li.skipped b { text-decoration: line-through; color: var(--faint) }
+.sip-actions { display: flex; gap: 2px; flex: none }
+.sip-once { display: flex; align-items: center; gap: 6px; flex: none }
+.sip-once .amount-box { width: 120px }
+.sip-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px }
+.sip-history li { border-top: 1px solid var(--line-2) }
+.sip-history button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 54px; text-align: left }
+.sip-history button > span { display: grid; gap: 1px; min-width: 0 }
+.sip-confirm { display: grid; gap: 8px; padding: 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--paper) }
+.sip-confirm p { font-size: 15px; line-height: 1.4 }
+.sip-confirm-actions { display: flex; flex-wrap: wrap; gap: 8px }
+.month-figs:has(> div:nth-child(4)) { grid-template-columns: 1fr 1fr }
+.month-head b.muted { color: var(--muted); font-weight: 500 }
+
+.form fieldset { min-width: 0 }
+.kpi-tap { text-align: left; cursor: pointer; border: 1px solid transparent; transition: border-color .15s, background-color .15s }
+.kpi-tap:hover, .kpi-tap:focus-visible { border-color: var(--accent-line); background: var(--accent-soft) }
+.kpi-tap .kpi-label { display: inline-flex; align-items: center; gap: 4px }
+.invested-row { display: grid; grid-template-columns: 1fr 140px; gap: 4px 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line-2) }
+.invested-row:first-of-type { border-top: 0 }
+.invested-name { display: grid; gap: 1px; min-width: 0 }
+.invested-name b { font-size: 14.5px; font-weight: 600; line-height: 1.3 }
+.invested-name small { font-size: 12.5px; color: var(--muted) }
+.invested-gain { grid-column: 2; justify-self: end; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums }
+.toggle-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 0; border-bottom: 1px solid var(--line-2); text-align: left }
+.toggle-text { flex: 1; display: grid; gap: 2px; min-width: 0 }
+.toggle-text b { font-size: 15px; font-weight: 550 }
+.toggle-text small { font-size: 13px; color: var(--muted); line-height: 1.35 }
+.switch { position: relative; flex: none; width: 46px; height: 28px; border-radius: 99px; background: #cfd6d1; transition: background-color .15s }
+.switch span { position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 99px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .15s }
+.switch.on { background: var(--accent) }
+.switch.on span { transform: translateX(18px) }
+.toggle-row:focus-visible .switch { box-shadow: 0 0 0 3px #dcebe1 }

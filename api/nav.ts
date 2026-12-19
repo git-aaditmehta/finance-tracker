@@ -5,6 +5,7 @@
  *   GET /api/nav?list=1            AMFI's official daily NAV file (all schemes), as text;
  *                                  if AMFI is down, the same list rebuilt from mfapi.in
  *   GET /api/nav?history=1,2,3     recent NAVs per scheme code from mfapi.in, as JSON
+ *       &from=YYYY-MM-DD           optional start date (default 21 days back, at most ~2 years)
  *
  * Read-only, public data. Nothing about you is sent or stored.
  * Kept self-contained (no local imports) so it runs as-is on Vercel.
@@ -68,8 +69,8 @@ async function mfapiList(): Promise<string | null> {
 
 const iso = (d: Date) => d.toISOString().slice(0, 10)
 
-async function history(codes: number[]): Promise<Response> {
-  const end = new Date(), start = new Date(end.getTime() - 21 * 86400000)
+async function history(codes: number[], from?: string): Promise<Response> {
+  const end = new Date(), start = from ? new Date(`${from}T00:00:00Z`) : new Date(end.getTime() - 21 * 86400000)
   const out: Record<string, { date: string; nav: string }[]> = {}
   await Promise.all(codes.map(async code => {
     try {
@@ -91,7 +92,12 @@ export async function handleNav(request: Request): Promise<Response> {
   if (raw !== null) {
     const codes = [...new Set(raw.split(',').map(s => s.trim()))]
     if (!codes.length || codes.length > 60 || !codes.every(c => /^\d{1,7}$/.test(c))) return json({ error: 'Pass up to 60 numeric scheme codes.' }, 400)
-    return history(codes.map(Number))
+    const from = params.get('from') ?? undefined
+    if (from !== undefined) {
+      const t = Date.parse(`${from}T00:00:00Z`)
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || Number.isNaN(t) || t < Date.now() - 800 * 86400000 || t > Date.now() + 86400000) return json({ error: 'from must be a date within the last 2 years.' }, 400)
+    }
+    return history(codes.map(Number), from)
   }
   return json({ error: 'Use ?list=1 or ?history=code,code' }, 400)
 }

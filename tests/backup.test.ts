@@ -33,7 +33,7 @@ describe('local data controls', () => {
 })
 
 describe('versioned backup and restore', () => {
-  it('restores a version 2 backup and re-exports it as version 4 with every store intact', async () => {
+  it('restores a version 2 backup and re-exports it as version 5 with every store intact', async () => {
     const backup = sampleBackup()
     await restoreBackup(backup)
     const exported = await exportBackup()
@@ -42,7 +42,7 @@ describe('versioned backup and restore', () => {
     expect(exported.bills).toEqual(backup.bills)
     expect(exported.goals).toEqual(backup.goals)
     expect(exported.categories).toEqual(backup.categories)
-    expect(exported.version).toBe(4)
+    expect(exported.version).toBe(5)
     expect(exported.groups).toEqual([])
     expect(exported.settings).toEqual(backup.settings)
     expect(exported.assets).toEqual(backup.assets)
